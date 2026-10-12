@@ -1,0 +1,12 @@
+{
+  "name": "@codegraph/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "ignore": "^6.0.2"
+  }
+}

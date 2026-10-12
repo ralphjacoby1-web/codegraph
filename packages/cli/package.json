@@ -1,0 +1,13 @@
+{
+  "name": "@codegraph/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "codegraph": "./src/index.ts"
+  },
+  "dependencies": {
+    "@codegraph/core": "workspace:*",
+    "commander": "^12.1.0"
+  }
+}
