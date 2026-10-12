@@ -1,0 +1,45 @@
+PREGUNTAS - Building RAG on codebases: Part 1 (LanceDB)
+https://www.lancedb.com/blog/building-rag-on-codebases-part-1
+
+1. ¿Por qué un LLM alucina cuando le preguntás por tu código?
+   Porque nunca vio tu código: no conoce tus clases, métodos ni el propósito del proyecto. Sin ese contexto, inventa respuestas que suenan correctas pero no lo son.
+
+2. ¿Qué es el ICL y por qué deja de servir con repositorios grandes?
+   In-context learning: pasarle la información (todo el código) en el prompt, dentro de la ventana de contexto. Con repos grandes falla porque:
+   - el rendimiento baja a medida que se llena el contexto
+   - es caro (muchos tokens por llamada) y lento
+   - mala UX: el usuario tiene que pegar todo el código cada vez
+   - el código irrelevante distrae al modelo
+
+3. ¿Qué es RAG y qué problema resuelve?
+   Retrieval Augmented Generation: recuperar solo los fragmentos relevantes (con búsqueda semántica) y pasárselos al LLM como contexto para que genere la respuesta. Evita alucinaciones y reduce tokens, costo y ruido.
+
+4. ¿Qué es un embedding y para qué se usa en la búsqueda semántica?
+   Un vector numérico que representa el significado de un texto o fragmento de código. Textos con significado parecido quedan como vectores cercanos. Se convierte la pregunta en embedding y se compara con los de los chunks (similitud coseno) para encontrar los más relevantes, aunque la pregunta no use los nombres exactos.
+
+5. ¿Por qué no conviene cortar el código como si fuera texto común?
+   Porque cortar por tamaño o por tokens rompe la estructura: un chunk puede partir un método o clase a la mitad y perder sentido. El código tiene unidades naturales (clases, métodos, funciones) y conviene que cada chunk sea una unidad completa.
+
+6. ¿Qué es un AST y qué ventaja tiene para hacer chunking?
+   Abstract Syntax Tree: la representación en árbol de la estructura sintáctica del código. Cada nodo es una construcción (clase, función, llamada, identificador). Ventaja: permite extraer unidades completas (clases, métodos, constructores) con distinta granularidad y mantiene la jerarquía y relaciones del código.
+
+7. ¿Qué es tree-sitter y por qué se eligió en lugar del módulo ast de Python?
+   Un generador de parsers y librería de parsing incremental que arma el árbol de sintaxis para casi cualquier lenguaje. Se eligió porque el módulo ast solo sirve para Python. Además es rápido, robusto ante errores de sintaxis, sin dependencias, y es incremental (actualiza solo la parte del árbol que cambió). Lo usan Cursor, Aider y la mayoría de los editores.
+
+8. ¿Qué son las queries y las captures en tree-sitter?
+   Query: un patrón que matchea estructuras específicas dentro del AST (ej: una class_definition con su name).
+   Capture (tag): etiqueta con @ dentro de la query que marca qué nodo extraer. Ej: @class.name (nombre de la clase), @class.body (cuerpo), @class.def (la definición entera).
+
+9. ¿Cómo encuentra CodeQA las referencias a clases y métodos?
+   Recorre el AST de todos los archivos con una pila. Cuando encuentra un "identifier" cuyo nombre coincide con una clase o método conocido, mira el nodo padre:
+   - padre type / class_type / object_creation_expression -> referencia a clase (se instancia o se usa como tipo)
+   - padre call_expression / method_invocation -> referencia a método (se llama)
+   Por cada referencia guarda archivo, línea, columna y texto.
+
+10. Explicá el flujo completo, desde el código hasta la respuesta del LLM.
+   1) tree-sitter parsea el código y arma el AST
+   2) del AST se extraen chunks (clases, métodos) y las referencias
+   3) cada chunk se convierte en embedding y se guarda en una DB con su código y metadata
+   4) la pregunta del usuario se convierte en embedding
+   5) búsqueda semántica (similitud coseno) -> top-k chunks más parecidos
+   6) el LLM recibe esos chunks como contexto y responde

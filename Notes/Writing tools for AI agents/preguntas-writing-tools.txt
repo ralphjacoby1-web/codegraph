@@ -1,0 +1,17 @@
+PREGUNTAS - Writing effective tools for AI agents (Anthropic, sep 2025)
+https://www.anthropic.com/engineering/writing-tools-for-agents
+
+1. ¿Por qué envolver cada endpoint de una API como tool es un error?
+   (1) Las APIs están pensadas para computadoras con memoria barata; el agente tiene contexto limitado: list_contacts que devuelve todo le llena el contexto, conviene search_contacts. (2) Obliga al agente a orquestar pasos de bajo nivel (list_users + list_events + create_event), cada uno gasta tokens y suma errores; mejor consolidar en schedule_event. Además muchas tools parecidas se superponen y confunden. En el MCP: tools que resuelvan la pregunta (search_code, get_references), no primitivas.
+
+2. ¿Por qué nombres legibles en vez de UUIDs y para qué sirve response_format?
+   El agente maneja mejor lenguaje natural; reemplazar UUIDs por nombres o IDs simples (0,1,2) mejoró la precisión del retrieval y redujo alucinaciones (un UUID se copia mal o se inventa). response_format es un parámetro que elige el agente al llamar: concise (lo esencial, pocos tokens) o detailed (con IDs/metadata para encadenar llamadas). Slack: 72 vs 206 tokens, solo detailed trae el ID del hilo. En el MCP: concise = path, símbolo, líneas, firma; detailed = + código del chunk.
+
+3. Si una tool trunca un resultado, ¿qué debe hacer? ¿Cómo deben ser los errores?
+   Truncado: avisar que se truncó y cómo afinar (varias consultas chicas y específicas en vez de una amplia); usar paginación, filtros y defaults razonables (Claude Code limita a 25.000 tokens). Ej: "Mostrando 20 de 340. Filtrá por path='src/payments'". Errores: accionables, dicen qué corregir con un ejemplo de input válido; no códigos opacos ni stack traces.
+
+4. ¿Cómo se evalúa y mejora una tool? Métricas.
+   Ciclo: (1) prototipo y probarlo uno mismo (MCP local en Claude Code); (2) evals con tareas realistas de varios pasos y resultado verificable (match exacto o LLM juez); (3) leer transcripciones y razonamiento: llamadas redundantes → ajustar paginación; errores de parámetros → descripciones poco claras; (4) pasarle las transcripciones al agente para refactorizar y validar con un set separado (evitar sobreajuste). Métricas: precisión, tiempo, cantidad de llamadas, tokens consumidos, errores de tools.
+
+5. Tres principios y cómo aplicarlos al MCP.
+   (1) Elegir las tools justas, sin superposición → repo_map, search_code, grep, find_symbol, get_references, read_file, cada una con propósito distinto y descripción que diga cuándo usarla. (2) Namespacing → prefijo code_ (code_search, code_references). (3) Contexto legible → devolver path, nombre del símbolo y líneas, no IDs internos de la base vectorial. Otros válidos: eficiencia de tokens (límite de resultados, response_format, truncado con instrucciones), descripciones como para un dev nuevo con parámetros sin ambigüedad (file_path y no file).

@@ -1,0 +1,32 @@
+PREGUNTAS - Effective context engineering for AI agents (Anthropic, sep 2025)
+https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+
+1. ¿Qué diferencia hay entre prompt engineering y context engineering, y por qué el segundo es "iterativo"?
+   Prompt engineering = escribir y organizar las instrucciones (sobre todo el system prompt). Context engineering = curar TODOS los tokens que entran al modelo: system prompt, tools, MCP, datos externos e historial. Es iterativo porque el agente corre en loop y genera información nueva en cada turno, así que la curación (qué entra y qué sale) se repite cada vez que se le pasa algo al modelo. El problema de fondo es el context rot, no las alucinaciones en sí.
+
+2. ¿Por qué el contexto se degrada a medida que crece? Nombrá las causas.
+   No es que "se llene la ventana": la degradación es un gradiente y empieza mucho antes del límite. Causas: (1) presupuesto de atención finito: cada token atiende a todos (n² relaciones), la atención se diluye; (2) entrenamiento con secuencias mayormente cortas, poca experiencia con dependencias largas; (3) la interpolación de position encoding para extender la ventana empeora la comprensión de posiciones. Que entre no significa que se use bien.
+
+3. ¿Qué es la "altura correcta" del system prompt? Describí los dos extremos.
+   Punto medio entre: (a) demasiado específico: lógica rígida if-else hardcodeada, frágil y difícil de mantener; (b) demasiado vago: guías de alto nivel sin señales concretas o que asumen contexto compartido. Se buscan heurísticas claras. Mínimo no es lo mismo que corto: empezar mínimo en el mejor modelo y agregar instrucciones según las fallas observadas.
+
+4. ¿Cuál es la falla más común al diseñar tools y qué test propone el artículo?
+   Toolsets inflados con funcionalidad superpuesta. Test: si un humano no puede decir con certeza qué tool usar en una situación, el agente tampoco. Un toolset mínimo viable además facilita podar el contexto (las definiciones de tools ocupan tokens en cada turno).
+
+5. ¿Qué es el retrieval just-in-time, en qué se diferencia del RAG clásico y cuál es el ejemplo de Claude Code?
+   El agente guarda referencias livianas (paths, queries, links) y carga los datos con tools en el momento en que los necesita. En el RAG clásico el retrieval ocurre antes de la inferencia (embeddings precomputados, top-k pegado al prompt). Es MÁS LENTO que precargar (ese es su trade-off), pero da contexto más chico y fresco, sin índices desactualizados. Claude Code: precarga CLAUDE.md y después usa glob/grep para encontrar y leer archivos; con datos grandes hace queries puntuales y usa head/tail.
+
+6. ¿Qué es la progressive disclosure y qué rol juega la metadata? Ejemplo.
+   El agente descubre contexto de a capas, usando la metadata como señal: nombre (propósito), carpeta (rol), tamaño (complejidad), fecha (relevancia). Ejemplo: test_utils.py en tests/ cumple otro rol que en src/core_logic/. Mantiene en memoria de trabajo solo lo necesario. Para el MCP: devolver path, símbolo, líneas y tipo de nodo junto al código.
+
+7. ¿Qué es la estrategia híbrida y qué trade-off resuelve?
+   Precargar algo de contexto para velocidad y explorar el resto just-in-time. Resuelve precargado (rápido pero se desactualiza y llena el contexto) vs just-in-time (fresco y liviano pero lento y dependiente de buenas tools). Ejemplo: Claude Code precarga CLAUDE.md y usa glob/grep. En el MCP: repo_map de entrada + búsquedas just-in-time.
+
+8. Nombrá las tres técnicas para tareas de largo plazo y explicalas.
+   (1) Compactación: cerca del límite, resumir el historial y reiniciar con el resumen; conservar decisiones de arquitectura, bugs abiertos y detalles de implementación, descartar output redundante. Forma liviana: borrar resultados de tools ya usados. (2) Notas estructuradas: el agente escribe notas fuera de la ventana (NOTES.md, to-dos) y las relee; sobrevive a reinicios (Claude jugando Pokémon). (3) Sub-agentes: el principal guarda el plan, los sub-agentes trabajan en contextos limpios y devuelven resúmenes de 1-2k tokens.
+
+9. ¿Cuándo conviene cada técnica?
+   Compactación: mucho ida y vuelta conversacional. Notas: desarrollo iterativo con hitos claros. Sub-agentes: investigación compleja donde explorar en paralelo rinde.
+
+10. ¿Cómo cambia el context engineering a medida que los modelos mejoran?
+   Los modelos más inteligentes necesitan menos ingeniería prescriptiva y pueden actuar con más autonomía (menos curación humana, más decisiones propias del agente). Pero el contexto sigue siendo un recurso finito, así que la curación nunca desaparece. Consejo práctico: "hacé lo más simple que funcione".

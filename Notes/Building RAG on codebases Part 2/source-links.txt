@@ -1,0 +1,3 @@
+Building RAG on codebases:
+
+- https://www.lancedb.com/blog/building-rag-on-codebases-part-2 

@@ -1,0 +1,17 @@
+PREGUNTAS - Improving agent with semantic search (Cursor, nov 2025)
+https://cursor.com/es/blog/semsearch
+
+1. ¿Por qué Cursor no reemplaza grep por búsqueda semántica? ¿Qué aporta cada una?
+   Porque se complementan y la combinación da los mejores resultados. Grep: búsqueda exacta por texto/regex, ideal cuando conocés el nombre o el string (handleAuth, "ERR_TIMEOUT"). Semántica: búsqueda por significado, ideal cuando sabés qué hace el código pero no cómo se llama ("¿dónde se maneja la autenticación?").
+
+2. ¿Por qué el efecto del A/B test (+0,3% retención) es mucho menor que el de las evals offline (+12,5% precisión)?
+   El A/B test incluye todas las consultas del agente y muchas no necesitan buscar (arreglar un typo, explicar un archivo abierto), así que el efecto se diluye. Las evals offline solo miden preguntas que requieren retrieval. En repos de 1.000+ archivos la retención sube a +2,6%.
+
+3. ¿Cómo entrena Cursor su modelo de embeddings? ¿Qué lo diferencia de uno genérico?
+   Con trazas de sesiones del agente (no con consultas de usuarios): registran qué buscó y qué abrió, un LLM rankea en retrospectiva qué contenido habría sido más útil en cada paso, y entrenan el embedding para que su similitud coincida con ese ranking. El genérico optimiza "se parece a la query"; el de Cursor, "lo que al agente le habría servido".
+
+4. ¿Qué es la code retention y por qué es buena métrica?
+   Porcentaje del código generado por el agente que el usuario conserva. Mide calidad real (si lo conserva, sirvió) y no percibida, y se mide sola sin preguntarle nada al usuario.
+
+5. ¿Qué te llevás del artículo para el MCP?
+   Grep y búsqueda semántica desde el principio, sobre todo porque el codebase es grande (ahí el beneficio es mayor). Además: evals propias con preguntas de respuesta conocida para medir cada mejora (un "Context Bench" chico), y loguear qué busca el agente y qué termina abriendo, que es el dato para mejorar el ranking más adelante.

@@ -1,0 +1,20 @@
+PREGUNTAS - Embeddings: What they are and why they matter (Simon Willison)
+https://simonwillison.net/2023/Oct/23/embeddings/
+
+1. Si embebés una palabra y un libro entero con el mismo modelo, ¿qué largo tienen los embeddings? ¿Por qué?
+   El mismo. El largo (dimensiones) lo fija el modelo y es constante, porque cada número es una coordenada del mismo espacio; si no, no se podrían comparar. En la práctica el libro no entra en la sequence length: hay que chunkearlo, y cada chunk da un embedding del mismo largo.
+
+2. ¿Cómo se calcula la similitud coseno? ¿Qué mide y cuánto da un texto comparado consigo mismo?
+   Producto punto / (magnitud A × magnitud B). Mide el ÁNGULO entre los vectores (si apuntan en la misma dirección), no compara número por número. 1 = misma dirección (mismo significado), ~0 = sin relación. Un texto consigo mismo da 1.
+
+3. ¿Qué muestra el ejemplo germany + paris − france ≈ berlin?
+   Que además de que lo parecido queda cerca, las DIRECCIONES del espacio tienen significado. paris − france es la dirección "país → capital"; sumada a germany llega a berlin. Las relaciones son vectores que se pueden sumar y restar.
+
+4. ¿Hasta cuántos embeddings sirve la búsqueda brute-force? ¿Qué se usa con más?
+   Hasta ~20.000. Con más se usa un índice vectorial (pgvector, FAISS, sqlite-vss), que encuentra los más cercanos de forma aproximada sin comparar contra todos. Para un codebase mediano, brute-force alcanza para arrancar.
+
+5. ¿Qué es el lock-in del modelo y qué pasa si cambiás de modelo de embeddings?
+   Cada modelo arma su propio espacio: embeddings de modelos distintos no son comparables, aunque tengan el mismo largo. Si cambiás de modelo (o el proveedor lo retira) hay que RE-EMBEBER todos los chunks con el modelo nuevo. No se entrena nada.
+
+6. ¿Qué son los embeddings de query vs. passage y qué problema atacan?
+   Algunos modelos (ej: E5) embeben distinto la pregunta y el documento, usando prefijos ("query: ..." / "passage: ..."). El modelo está entrenado para que una pregunta quede cerca de los documentos que la responden. Atacan la brecha semántica, igual que HyDE, pero dentro del modelo de embeddings y sin el costo de llamar a un LLM.

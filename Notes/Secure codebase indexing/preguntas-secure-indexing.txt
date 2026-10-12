@@ -1,0 +1,17 @@
+PREGUNTAS - Secure codebase indexing (Cursor, ene 2026)
+https://cursor.com/es/blog/secure-codebase-indexing
+
+1. Si editás src/auth/login.ts, ¿qué hashes cambian en el Merkle tree y por qué eso evita reprocesar todo?
+   Cambia el hash de login.ts y el de todos sus ancestros (auth/, src/, raíz), porque cada carpeta hashea los hashes de sus hijos. Se comparan los árboles desde la raíz: si el hash de una rama coincide se saltea entera; solo se baja por las ramas que difieren. Con 50.000 archivos recorrés unas pocas ramas en vez de comparar todo.
+
+2. Después de detectar que login.ts cambió, ¿cómo se evita re-embeber todo el archivo?
+   Cache de embeddings por contenido: se parte el archivo en chunks sintácticos (AST), se hashea cada chunk y si el hash ya está en el cache se reutiliza el embedding. Solo se embeben los chunks nuevos. Como embeber es lo caro, se hace en segundo plano.
+
+3. ¿Para qué sirve el simhash y por qué funciona tan bien en un equipo?
+   Es un hash que resume todo el repo y permite encontrar índices parecidos. Sirve para reutilizar el índice que ya construyó un compañero como punto de partida en vez de indexar desde cero (horas en repos grandes); mientras se copia en segundo plano ya se puede buscar. Funciona porque las copias de un equipo son casi idénticas (~92% de similitud); lo distinto se sincroniza después con el Merkle tree.
+
+4. Si reutilizás el índice de un compañero, ¿cómo evita Cursor mostrarte código que no tenés?
+   Pruebas de contenido: el cliente sube su Merkle tree (hashes de sus archivos); un hash solo se calcula teniendo el archivo, así que prueba que lo tenés. El servidor descarta los resultados de archivos cuyo hash no presentaste. Cuando las raíces coinciden (índice sincronizado), las pruebas se borran.
+
+5. ¿Qué aplicarías en el MCP y qué dejarías afuera?
+   Aplicar: Merkle tree (o hash por archivo) para el reindexado incremental + cache de embeddings por hash de chunk, desde el día 1; embeber en segundo plano. Dejar afuera: simhash y pruebas de contenido, que resuelven problemas de un producto multiusuario en la nube; en un MCP con un solo índice del codebase no hacen falta.

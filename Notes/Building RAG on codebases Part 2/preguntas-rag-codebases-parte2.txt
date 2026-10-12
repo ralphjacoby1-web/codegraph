@@ -1,0 +1,50 @@
+PREGUNTAS - Building RAG on codebases: Part 2 (LanceDB)
+https://www.lancedb.com/blog/building-rag-on-codebases-part-2
+
+1. ¿Por qué la búsqueda solo con embeddings no alcanza? ¿Qué problemas tienen sus resultados?
+   Los resultados son relevantes pero con ruido y muchas veces en mal orden. La causa de fondo es la brecha semántica: la pregunta viene en lenguaje natural y la base está llena de código. Por eso se suman etapas al pipeline: búsqueda híbrida (BM25), filtrado por metadata, reranking y HyDE.
+
+2. ¿Qué son los comentarios generados por LLM y qué permiten buscar? ¿Por qué CodeQA los dejó como opcionales?
+   Durante el indexado, un LLM escribe 2 o 3 líneas por método describiendo qué hace, y esa descripción se embebe junto con el código. Permiten la búsqueda por meta-características (ej: "funciones recursivas"): buscar por lo que el código HACE y no solo por lo que ES. Son opcionales porque hacen más lento y más caro el indexado (una llamada al LLM por método).
+
+3. ¿Qué criterios hay que tener en cuenta para elegir un modelo de embeddings?
+   - Benchmarks: puntaje en MTEB
+   - Sequence length: cuántos tokens procesa (OpenAI: 8.191)
+   - Latencia: API (suma red) vs. local (más rápido si hay hardware)
+   - Costo: open source gratis (bge, nomic) vs. cerrados baratos
+   - Caso de uso: para código, que haya visto código en el pre-entrenamiento; se puede fine-tunear
+   - Privacidad: con una API el código se manda a un tercero
+
+4. ¿Por qué Sourcegraph (Cody) dejó de usar embeddings?
+   1) Privacidad: había que mandar el código a OpenAI.
+   2) Mantenimiento: guardar y actualizar los embeddings cuando cambia el código suma complejidad.
+   3) Escala: con más de 100.000 repos la base vectorial se vuelve compleja y cara de consultar.
+
+5. ¿Por qué CodeQA usa LanceDB y por qué guarda los datos en dos tablas separadas?
+   LanceDB es open source, se usa como librería (pip install, sin API key), genera los embeddings automáticamente con el registry (en lotes y con reintentos) y trae búsqueda híbrida y rerankers integrados.
+   Hay dos tablas: métodos, y clases/varios (incluye README). Se separan para que cada una tenga su propia metadata y se pueda buscar por separado (la clase más cercana, después los métodos más cercanos). El contexto final usa el top 3 de cada tabla.
+
+6. ¿Qué es la búsqueda híbrida y qué mejora?
+   Combinar la búsqueda semántica (embeddings) con la búsqueda por palabras clave (BM25). Mejora el recall: recupera cosas que la semántica sola pierde, como un nombre exacto de función. Requiere crear un full-text index.
+
+7. ¿Qué es el filtrado por metadata y por qué ayuda a la búsqueda semántica?
+   Pre-filtrar con SQL por atributos (fecha, archivo, tipo, etc.) ANTES de la búsqueda semántica: es un proceso en dos pasos. Ayuda porque los embeddings son puntos independientes en el espacio latente y no "saben" esos atributos. El filtro achica el espacio de búsqueda y mejora calidad y velocidad.
+
+8. ¿En qué se diferencian un bi-encoder y un cross-encoder?
+   Bi-encoder: codifica la consulta y los documentos por separado y compara con producto punto o similitud coseno. Costo D + Q (los embeddings de los documentos se precalculan). Rápido, menos preciso.
+   Cross-encoder: procesa la consulta + cada documento juntos en el mismo modelo, con cross-attention entre todos los tokens. Costo D × Q (no se puede precalcular). Lento, más preciso.
+   Se combinan así: el bi-encoder trae los candidatos y el cross-encoder (reranker) reordena el top-k. Ejemplo de Nueva Delhi: el bi-encoder priorizaba un documento por similitud léxica y el cross-encoder lo corrigió.
+
+9. ¿Qué es HyDE, qué problema resuelve y cómo funciona la versión en dos pasos?
+   Hypothetical Document Embeddings: se le pide al LLM una respuesta hipotética (código) a la pregunta y se busca con eso en lugar de con la pregunta. Resuelve la brecha semántica, porque el código hipotético queda más cerca del código real en el espacio latente.
+   Dos pasos:
+   1) HyDE 1 genera código hipotético, se busca y se obtienen los top 5.
+   2) HyDE 2 recibe la pregunta + ese contexto. Como ya conoce el lenguaje y los nombres reales, genera una consulta mejorada. Con esa se hace la búsqueda final, seguida del reranking.
+
+10. ¿Cuál es el cuello de botella de latencia en CodeQA y cómo se podría reducir?
+   El cuello de botella son las llamadas de HyDE (dos llamadas a gpt-4o-mini por pregunta). Tiempos: 10 a 20 s sin reranking y 20 a 30 s con reranking (Cursor ronda los 15 a 20 s).
+   Para reducirla:
+   - LLM más rápido (Llama 3.1 70B en Groq o Cerebras): ahorra al menos 10 s, aunque puede bajar la calidad
+   - embeddings locales para evitar la red
+   - reducir HyDE a una llamada o eliminarlo, por ejemplo con BM25 sobre un mapa del repo
+   (Los comentarios generados por LLM afectan el indexado, no la latencia de cada pregunta.)

@@ -1,0 +1,3 @@
+Writing effective tools for AI agents (Anthropic):
+
+- https://www.anthropic.com/engineering/writing-tools-for-agents

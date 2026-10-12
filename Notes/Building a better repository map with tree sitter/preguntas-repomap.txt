@@ -1,0 +1,17 @@
+PREGUNTAS - Building a better repository map with tree sitter (Aider, oct 2023)
+https://aider.chat/2023/10/22/repomap.html
+
+1. ¿Qué problema resuelve el repo map y por qué no alcanza con pasarle al LLM los archivos completos?
+   El LLM necesita saber cómo interactúan las clases y métodos del repo para hacer cambios, pero el repo entero no entra en la ventana. Aunque entrara, los archivos completos desperdician contexto (mayormente cuerpos de funciones) y sufren context rot; elegir archivos a mano tampoco lo resuelve. El repo map da las firmas de todo el repo sin los cuerpos: con eso el LLM entiende la estructura y pide solo los archivos que necesita completos.
+
+2. ¿Cómo decide Aider qué símbolos entran al mapa cuando el repo es grande?
+   (1) Tree-sitter extrae definiciones (dónde se declara) y referencias (dónde se usa); (2) arma un grafo: nodos = archivos, aristas = un archivo usa algo definido en otro; (3) un algoritmo de ranking de grafos (PageRank en la implementación) prioriza lo más referenciado; (4) agrega símbolos por ranking hasta llenar el presupuesto de tokens (--map-tokens, 1k por defecto). "Importante" = mucho código depende de eso.
+
+3. ¿Por qué Aider pasó de ctags a tree-sitter?
+   (1) Mapa más rico: firmas completas (parámetros, tipos) directo del AST; (2) referencias además de definiciones, que hacen posible el grafo y el ranking; (3) instalación simple: paquete pip con muchos lenguajes, ctags había que instalarlo aparte.
+
+4. ¿Qué rol cumple el repo map en la estrategia híbrida de context engineering?
+   Es la parte precargada: da una visión de toda la estructura con pocos tokens, y desde ahí el agente decide qué buscar o leer just-in-time (grep, semántica, read_file). Es como el CLAUDE.md de Claude Code pero generado automáticamente desde el código.
+
+5. ¿Cómo adaptarías el repo map al MCP con un codebase grande?
+   Rankear por cantidad de dependientes (lo más referenciado) para la precarga, y que el agente después indague en zonas específicas. Además: hacerlo jerárquico (mapa general por módulos/paquetes + tool repo_map(path) para el detalle de una zona, cada uno con su presupuesto de tokens); reutilizar el mismo grafo de definiciones/referencias para get_references; y actualizarlo incrementalmente con el Merkle tree (solo re-parsear archivos cambiados).

@@ -1,0 +1,3 @@
+Improving agent with semantic search (Cursor):
+
+- https://cursor.com/es/blog/semsearch

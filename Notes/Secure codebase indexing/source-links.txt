@@ -1,0 +1,3 @@
+Secure codebase indexing (Cursor):
+
+- https://cursor.com/es/blog/secure-codebase-indexing

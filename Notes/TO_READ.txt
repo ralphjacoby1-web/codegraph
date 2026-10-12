@@ -1,0 +1,10 @@
+TO READ - Pipeline de código actualizado (oct 2026)
+Orden sugerido: de lo conceptual a lo aplicado.
+
+(Artículos terminados. Quedan los repos de referencia.)
+
+Repos de referencia (leer código cuando estés implementando):
+[ ] code-graph-rag-mcp  -> https://pypi.org/project/code-graph-rag-mcp/
+       MCP local: tree-sitter + chunks AST + sqlite-vec + búsqueda híbrida con BFS en grafo.
+[ ] TwoGraph-RAG        -> https://github.com/Nahid-NHB/TwoGraph-RAG
+       JS/TS: BM25 + vectores + grafo -> RRF -> cross-encoder rerank.
