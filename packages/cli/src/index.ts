@@ -1,5 +1,6 @@
 #!/usr/bin/env tsx
 import { Command } from "commander";
+import { registerAstCommand } from "./commands/ast.ts";
 import { registerFilesCommand } from "./commands/files.ts";
 
 const program = new Command()
@@ -8,6 +9,7 @@ const program = new Command()
   .version("0.0.0");
 
 registerFilesCommand(program);
+registerAstCommand(program);
 
 program.parseAsync().catch((err: unknown) => {
   console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);

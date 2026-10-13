@@ -26,4 +26,11 @@ Más adelante se expone como servidor MCP.
 ## Comandos
 
 - `pnpm codegraph files <path|url>` — fase 1: lista los archivos indexables de un repo.
+- `pnpm codegraph ast <repo> <archivo> [--depth n] [--json]` — fase 2: árbol sintáctico (tree-sitter) o fallback por líneas.
 - `pnpm test` / `pnpm typecheck`
+
+## Parsing (fase 2)
+
+- `web-tree-sitter` y las gramáticas están fijadas a versión exacta: el ABI del `.wasm` de cada gramática tiene que estar en el rango que acepta el runtime. Actualizar es una decisión explícita; `test/parsing/grammars.test.ts` carga todas como guardia.
+- `pnpm.onlyBuiltDependencies: []`: los paquetes de gramáticas traen un install script nativo (`node-gyp-build`) que no usamos; solo usamos su `.wasm`.
+- Solo `packages/core/src/parsing/treeSitter.ts` importa `web-tree-sitter`. Fuera de `parsing/` circulan solo los tipos de `parsing/types.ts`.
