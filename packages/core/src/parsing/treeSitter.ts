@@ -1,53 +1,67 @@
-// ÚNICO archivo que importa web-tree-sitter. Afuera solo salen los tipos de ./types.ts.
+/**
+ * The ONLY file that imports web-tree-sitter.
+ *
+ * It loads the runtime and the grammars, parses source code, and converts tree-sitter's tree into
+ * our own `SyntaxNode` objects (see ./types.ts). Nothing from web-tree-sitter leaks out of here.
+ */
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import { Language, Parser, type Point, type TreeCursor } from "web-tree-sitter";
 import { GRAMMAR_WASM, type GrammarName } from "./grammars.ts";
 import type { ParseIssue, Position, Range, SyntaxNode } from "./types.ts";
 
+// `require.resolve` is the reliable way to find a file inside an installed package; ESM has no
+// direct equivalent for non-JS files, so we create a CommonJS `require` just for that.
 const require = createRequire(import.meta.url);
 
-// Se cachean Promises, no resultados: si dos parseos piden la misma gramática a la vez,
-// el segundo espera la misma carga en vez de leer el .wasm otra vez.
+// Promises are cached, not results: if two parses ask for the same grammar at the same time,
+// the second one awaits the same load instead of reading the .wasm again.
 let initPromise: Promise<Parser> | null = null;
 const languageCache = new Map<GrammarName, Promise<Language>>();
 
+/** Initializes the WASM runtime once and returns the single shared parser. */
 function getParser(): Promise<Parser> {
   initPromise ??= Parser.init().then(() => new Parser());
   return initPromise;
 }
 
+/** Loads a grammar's .wasm on first use (lazy) and caches it. */
 function loadLanguage(grammar: GrammarName): Promise<Language> {
   let promise = languageCache.get(grammar);
   if (!promise) {
-    // require.resolve encuentra el .wasm dentro del paquete instalado, sin paths a mano.
+    // Finds the .wasm inside the installed package, with no hand-written paths.
     const wasmPath = require.resolve(GRAMMAR_WASM[grammar]);
-    // Language.load necesita el runtime WASM ya inicializado: primero init, después la gramática.
+    // Language.load needs the WASM runtime already initialized: init first, then the grammar.
     promise = Promise.all([getParser(), fs.readFile(wasmPath)]).then(([, bytes]) => Language.load(bytes));
-    // Si la carga falla, se saca de la caché para que un reintento pueda funcionar.
+    // If loading fails, remove it from the cache so a retry can work.
     promise.catch(() => languageCache.delete(grammar));
     languageCache.set(grammar, promise);
   }
   return promise;
 }
 
-/** Gramáticas cargadas hasta ahora (para tests y debug). */
+/** Grammars loaded so far (for tests and debugging). */
 export function loadedGrammars(): GrammarName[] {
   return [...languageCache.keys()];
 }
 
 export type TreeResult = { root: SyntaxNode; hasErrors: boolean; issues: ParseIssue[] };
 
+/**
+ * Parses `source` with the given grammar and returns our own tree.
+ * tree-sitter never throws on bad syntax: it returns a tree with ERROR/MISSING nodes,
+ * which end up in `hasErrors` and `issues`.
+ */
 export async function parseWithTreeSitter(source: string, grammar: GrammarName): Promise<TreeResult> {
   const language = await loadLanguage(grammar);
   const parser = await getParser();
-  // parse() es sincrónico: entre setLanguage y parse no puede meterse otro parseo.
+  // parse() is synchronous: no other parse can sneak in between setLanguage and parse.
   parser.setLanguage(language);
   const tree = parser.parse(source);
   if (!tree) throw new Error(`tree-sitter no devolvió árbol (gramática ${grammar})`);
 
-  // El árbol vive en la memoria del módulo WASM, que el garbage collector de JS no ve:
-  // hay que liberarlo a mano. try/finally garantiza que se libere aunque algo falle.
+  // The tree lives in the WASM module's memory, which JS's garbage collector cannot see:
+  // it must be freed by hand. try/finally guarantees it is freed even if something throws.
   const cursor = tree.walk();
   try {
     const issues: ParseIssue[] = [];
@@ -63,9 +77,13 @@ export async function parseWithTreeSitter(source: string, grammar: GrammarName):
 }
 
 /**
- * Convierte el nodo donde está parado el cursor (y su subárbol) en SyntaxNode.
- * Los nodos anónimos ("(", ";", "function") se descartan, salvo los MISSING; si un nodo se
- * descarta, sus hijos se agregan directamente a la lista del padre (`out`).
+ * Converts the node under the cursor (and its whole subtree) into `SyntaxNode`s.
+ *
+ * A TreeCursor is tree-sitter's fast way to walk a tree: instead of allocating an object per node,
+ * it moves around (gotoFirstChild / gotoNextSibling / gotoParent) and exposes the current node.
+ *
+ * Anonymous nodes ("(", ";", "function") are dropped, except MISSING ones. When a node is dropped,
+ * its children are appended directly to the parent's list (`out`).
  */
 function visit(cursor: TreeCursor, source: string, out: SyntaxNode[], issues: ParseIssue[]): void {
   const type = cursor.nodeType;
@@ -73,7 +91,7 @@ function visit(cursor: TreeCursor, source: string, out: SyntaxNode[], issues: Pa
   const isError = type === "ERROR";
   const keep = cursor.nodeIsNamed || isMissing;
 
-  // Hay que leer todo lo del nodo actual ANTES de mover el cursor a los hijos.
+  // Everything about the current node must be read BEFORE moving the cursor to its children.
   const field = cursor.currentFieldName;
   const range = toRange(cursor.startPosition, cursor.endPosition, cursor.startIndex, cursor.endIndex);
 
@@ -104,6 +122,7 @@ function visit(cursor: TreeCursor, source: string, out: SyntaxNode[], issues: Pa
   });
 }
 
+/** tree-sitter rows are 0-based; our lines are 1-based like an editor's. */
 function toPosition(point: Point): Position {
   return { line: point.row + 1, column: point.column };
 }

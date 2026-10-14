@@ -1,27 +1,42 @@
+/**
+ * Nested .gitignore support.
+ *
+ * Git reads one .gitignore per directory, and each one's patterns are relative to the directory
+ * it lives in. While walking the tree we keep a stack with one layer per .gitignore found on the
+ * way down, and evaluate a path against every layer from the outside in.
+ */
 import fs from "node:fs/promises";
 import path from "node:path";
 import ignorePkg, { type Ignore } from "ignore";
 
-// "ignore" es CommonJS: bajo NodeNext el default import es el módulo entero,
-// y la función real está en .default (el paquete la expone ahí a propósito).
+// "ignore" is a CommonJS package: under NodeNext module resolution the default import is the
+// whole module object, and the real function is on `.default` (the package puts it there on purpose).
 const ignore = ignorePkg.default;
 
-/** Un .gitignore y la carpeta (relativa al repo, con "/", "" = raíz) donde vive. */
+/** One .gitignore and the directory it lives in (repo-relative with "/", "" = repo root). */
 type IgnoreLayer = { baseDir: string; matcher: Ignore };
 
 /**
- * Pila de .gitignore activos mientras se recorre el árbol.
- * Inmutable: entrar a una carpeta devuelve una pila nueva, así salir es simplemente
- * volver a usar la anterior (no hay que "desapilar" a mano).
+ * Stack of the .gitignore files that apply while walking the tree.
+ *
+ * Immutable: entering a directory returns a NEW stack, so leaving the directory is just going
+ * back to using the previous one — no manual "pop" needed, and no way to forget it.
  */
 export class GitignoreStack {
   private constructor(private readonly layers: readonly IgnoreLayer[]) {}
 
+  /** The stack at the repo root, before reading any .gitignore. */
   static empty(): GitignoreStack {
     return new GitignoreStack([]);
   }
 
-  /** Si la carpeta tiene un .gitignore, devuelve una pila con esa capa agregada. */
+  /**
+   * Called when the walker enters a directory. If it has a .gitignore, returns a stack with one
+   * more layer; otherwise returns this same stack.
+   *
+   * @param absDir absolute path of the directory (to read the file)
+   * @param relDir repo-relative path of the directory (what the patterns are relative to)
+   */
   async enter(absDir: string, relDir: string): Promise<GitignoreStack> {
     let text: string;
     try {
@@ -33,9 +48,13 @@ export class GitignoreStack {
   }
 
   /**
-   * ¿Está ignorada esta ruta (relativa al repo)?
-   * Cada .gitignore se evalúa con la ruta relativa a SU carpeta, de afuera hacia adentro;
-   * el más profundo que opina (ignora o re-incluye con "!") tiene la última palabra.
+   * Is this repo-relative path ignored?
+   *
+   * Each .gitignore is evaluated with the path made relative to ITS directory, from the outside
+   * in; the deepest one with an opinion (ignore, or re-include with "!") has the last word —
+   * the same precedence git uses.
+   *
+   * @param isDirectory directories are tested with a trailing "/" so patterns like `build/` match
    */
   isIgnored(relPath: string, isDirectory: boolean): boolean {
     let ignored = false;

@@ -10,7 +10,7 @@ describe("errores de sintaxis", () => {
     expect(tree.issues).toHaveLength(1);
     expect(tree.issues[0]).toMatchObject({ kind: "error", range: { start: { line: 1 } } });
     expect(findAll(tree.root, "ERROR")[0]?.isError).toBe(true);
-    // tree-sitter se recupera: la segunda declaración sigue en el árbol.
+    // tree-sitter recovers: the second declaration is still in the tree.
     expect(findAll(tree.root, "identifier").map((n) => n.text)).toContain("y");
   });
 

@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Se genera en un dir temporal en vez de commitearse: un .gitignore o un node_modules
- * dentro del fixture haría que el git de este proyecto ignore justo lo que queremos probar.
+ * Small fake repo used by the tests. It is generated in a temp dir instead of being committed:
+ * a .gitignore or a node_modules inside the fixture would make THIS project's git ignore exactly
+ * the files we want to test.
  */
 export const FIXTURE_FILES: Record<string, string | Uint8Array> = {
   ".gitignore": "*.log\nsecret/\n",

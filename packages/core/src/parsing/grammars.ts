@@ -1,7 +1,11 @@
 /**
- * Lenguaje (como lo devuelve detectLanguage) → .wasm de su gramática, como especificador de paquete.
- * Las versiones de los paquetes están fijadas en package.json: el .wasm tiene que tener un ABI
- * que el runtime de web-tree-sitter acepte (ver test/parsing/grammars.test.ts).
+ * Registry of the tree-sitter grammars codegraph can parse.
+ *
+ * Maps a language (as returned by detectLanguage) to the grammar's .wasm, written as a package
+ * specifier. Package versions are pinned in package.json: each .wasm must have an ABI version
+ * the web-tree-sitter runtime accepts (guarded by test/parsing/grammars.test.ts).
+ *
+ * Adding a grammar = install its package (pinned) + add one line here.
  */
 export const GRAMMAR_WASM = {
   typescript: "tree-sitter-typescript/tree-sitter-typescript.wasm",
@@ -10,13 +14,18 @@ export const GRAMMAR_WASM = {
   java: "tree-sitter-java/tree-sitter-java.wasm",
   python: "tree-sitter-python/tree-sitter-python.wasm",
 } as const satisfies Record<string, string>;
+// `as const` keeps the exact keys and values as literal types; `satisfies` checks the object has
+// the right shape without widening those literal types.
 
-/** "typescript" | "tsx" | "javascript" | "java" | "python", derivado del objeto de arriba. */
+/** "typescript" | "tsx" | "javascript" | "java" | "python", derived from the object above. */
 export type GrammarName = keyof typeof GRAMMAR_WASM;
 
 export const SUPPORTED_GRAMMARS = Object.keys(GRAMMAR_WASM) as GrammarName[];
 
-/** Type guard: si devuelve true, TypeScript trata a `language` como GrammarName. */
+/**
+ * Type guard: when it returns true, TypeScript treats `language` as a GrammarName from then on
+ * (that is what the `language is GrammarName` return type means).
+ */
 export function hasGrammar(language: string | null): language is GrammarName {
   return language !== null && Object.hasOwn(GRAMMAR_WASM, language);
 }

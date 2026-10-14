@@ -1,3 +1,6 @@
+/**
+ * Entry point of the parsing module: decides between tree-sitter and the line fallback.
+ */
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { FileEntry } from "../types.ts";
@@ -7,8 +10,14 @@ import { parseWithTreeSitter } from "./treeSitter.ts";
 import type { ParsedFile } from "./types.ts";
 
 /**
- * Parsea código fuente ya leído. Si el lenguaje tiene gramática usa tree-sitter;
- * si no, cae al fallback por líneas. No toca el disco.
+ * Parses source code that is already in memory. Does not touch the disk.
+ *
+ * - If `language` has a grammar, it is parsed with tree-sitter → `{ kind: "tree" }`.
+ * - Otherwise (unknown language or no grammar yet) → `{ kind: "lines" }`.
+ *
+ * @param source   file contents
+ * @param language language as returned by `detectLanguage` (e.g. "typescript"), or null
+ * @param filePath path to report in the result (purely informative)
  */
 export async function parseSource(
   source: string,
@@ -18,17 +27,23 @@ export async function parseSource(
   const lineCount = splitLines(source).length;
 
   if (hasGrammar(language)) {
-    // Acá adentro TypeScript ya sabe que `language` es un GrammarName (por el type guard).
+    // Inside this branch TypeScript already knows `language` is a GrammarName,
+    // thanks to the type guard in hasGrammar().
     const { root, hasErrors, issues } = await parseWithTreeSitter(source, language);
-    return { kind: "tree", path: filePath, language, lineCount, root, hasErrors, issues };
+    return { kind: "tree", path: filePath, language, lineCount, source, root, hasErrors, issues };
   }
   return { kind: "lines", path: filePath, language, lineCount, lines: parseLines(source) };
 }
 
-/** Lee un archivo devuelto por scanRepo y lo parsea. */
+/**
+ * Reads a file returned by `scanRepo` and parses it.
+ *
+ * @param repoPath absolute or relative path to the repo root
+ * @param file     an entry from `scanRepo(...).files`
+ */
 export async function parseFile(repoPath: string, file: FileEntry): Promise<ParsedFile> {
   const absPath = path.join(repoPath, ...file.path.split("/"));
-  // Se saca el BOM de UTF-8 si lo hay: para tree-sitter sería un carácter inesperado.
+  // Strip the UTF-8 BOM if present: tree-sitter would see it as an unexpected character.
   const source = (await fs.readFile(absPath, "utf8")).replace(/^﻿/, "");
   return parseSource(source, file.language, file.path);
 }

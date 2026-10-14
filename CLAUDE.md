@@ -22,11 +22,13 @@ Más adelante se expone como servidor MCP.
 - En desarrollo los paquetes se consumen desde `src/` (sin build); `tsx` ejecuta y `tsc --noEmit` chequea tipos.
 - Paths de repo siempre relativos y con `/`, también en Windows.
 - Tests con vitest; los fixtures de repos se generan en un directorio temporal (no se commitean), porque un `.gitignore` o `node_modules` dentro del fixture interferiría con el git del propio proyecto.
+- Comentarios de código en inglés, con docstrings (JSDoc) que expliquen qué hace cada parte y por qué: el código se lee también para aprender. Los textos que imprime el CLI quedan en español.
 
 ## Comandos
 
 - `pnpm codegraph files <path|url>` — fase 1: lista los archivos indexables de un repo.
 - `pnpm codegraph ast <repo> <archivo> [--depth n] [--json]` — fase 2: árbol sintáctico (tree-sitter) o fallback por líneas.
+- `pnpm codegraph symbols <repo> [archivo] [--json]` — fase 3: con archivo, outline de sus definiciones; sin archivo, resumen del repo (por kind, por lenguaje, parciales, tiempo).
 - `pnpm test` / `pnpm typecheck`
 
 ## Parsing (fase 2)
@@ -34,3 +36,16 @@ Más adelante se expone como servidor MCP.
 - `web-tree-sitter` y las gramáticas están fijadas a versión exacta: el ABI del `.wasm` de cada gramática tiene que estar en el rango que acepta el runtime. Actualizar es una decisión explícita; `test/parsing/grammars.test.ts` carga todas como guardia.
 - `pnpm.onlyBuiltDependencies: []`: los paquetes de gramáticas traen un install script nativo (`node-gyp-build`) que no usamos; solo usamos su `.wasm`.
 - Solo `packages/core/src/parsing/treeSitter.ts` importa `web-tree-sitter`. Fuera de `parsing/` circulan solo los tipos de `parsing/types.ts`.
+- `ParsedTree` incluye `source`: las palabras clave anónimas (`export`, `default`, `const`…) no están en el árbol y las fases siguientes las necesitan.
+
+## Símbolos (fase 3)
+
+- Solo definiciones. Referencias/usos son la fase 4 y la persistencia la fase 5.
+- Reglas propias escritas como datos (`symbols/rules/<lenguaje>.ts`) sobre `SyntaxNode`, no las queries `tags.scm`: esas cubren menos (Java sin enums/records/constructores/campos), no dan contenedor, firma, visibilidad ni docs, y corren sobre el árbol nativo. Agregar un lenguaje = una tabla nueva + registrarla en `rules/index.ts`; `extract.ts` no cambia.
+- El recorrido es una lista de lo permitido: solo entra a nodos `transparent` y a los `membersField` de los contenedores, nunca a cuerpos de función. Por eso no salen variables locales ni funciones anidadas.
+- El tipo se llama `CodeSymbol` (no `Symbol`, que taparía el global de JS).
+- Id estable `path#qualifiedName<sufijo>:kind`, sin números de línea. Java agrega siempre los tipos de parámetros (`App.run(int)`) para las sobrecargas; las colisiones restantes llevan `~2`, `~3`… por orden de aparición.
+- `exported` tiene criterio por lenguaje: TS/JS `export`/`module.exports` (miembros: clase visible y no private/#); Java `public` o miembro de interfaz, y contenedor visible; Python sin `_` inicial (dunders públicos) y contenedor visible.
+- Archivos sin gramática: `status: "unsupported"` y cero símbolos. No se adivina con regex. Con errores de sintaxis: `status: "partial"` con lo extraído de las partes sanas (los nodos ERROR se recorren).
+- JS/CommonJS: `exports.x = function`, `obj.x = function`, `X.prototype.y = function` (contenedor `X` si existe) y `module.exports = function` cuentan como definiciones; `const x = require(...)` no (es un import).
+- Docs: `/** */` como hermano inmediato anterior (se tolera una línea en blanco) o docstring de Python; se guarda la primera oración (máx. 200 caracteres).

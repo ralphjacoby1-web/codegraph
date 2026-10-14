@@ -1,40 +1,48 @@
+/**
+ * Turns what the user typed (a local path or a git URL) into a local directory to index.
+ *
+ * Remote repos are shallow-cloned (`--depth 1`) into a cache under ~/.codegraph/repos and reused
+ * on later calls. Uses the system's `git` binary through `execFile` (no shell involved).
+ */
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+/** `execFile` returning a Promise instead of taking a callback. */
 const exec = promisify(execFile);
 
 export type ResolvedRepo = {
-  /** Path absoluto local donde está el repo (el original o el clon en caché). */
+  /** Absolute local path of the repo (the original directory or the cached clone). */
   path: string;
-  /** Commit de HEAD, o null si el directorio no es un repo git. */
+  /** HEAD commit, or null if the directory is not a git repo. */
   commit: string | null;
-  /** URL original si vino de un remoto. */
+  /** Original URL when it came from a remote, otherwise null. */
   url: string | null;
-  /** true si se reutilizó un clon existente en caché. */
+  /** True if an existing cached clone was reused. */
   fromCache: boolean;
 };
 
 export type ResolveOptions = {
-  /** Dónde se guardan los clones. Default: ~/.codegraph/repos */
+  /** Where clones are stored. Default: ~/.codegraph/repos */
   cacheDir?: string;
-  /** Borra el clon en caché y vuelve a clonar. */
+  /** Delete the cached clone and clone again. */
   refresh?: boolean;
 };
 
 const URL_PATTERN = /^(https?|ssh|git|file):\/\//i;
-// Forma "scp" de git: git@github.com:owner/repo.git
+// git's "scp-like" syntax: git@github.com:owner/repo.git
 const SCP_PATTERN = /^[\w.-]+@([\w.-]+):(.+)$/;
 
+/** True for git URLs (https://, ssh://, git://, file:// or git@host:path); false for local paths. */
 export function isRemoteUrl(input: string): boolean {
   return URL_PATTERN.test(input) || SCP_PATTERN.test(input);
 }
 
 /**
- * Ruta relativa dentro del caché para una URL: <host>/<owner>/<repo>.
- * Solo deja caracteres seguros, así una URL rara no puede escaparse del caché.
+ * Relative path inside the cache for a URL: <host>/<owner>/<repo>.
+ * Only keeps safe characters and drops "." / ".." segments, so a weird URL cannot escape the cache.
  */
 export function cacheKeyForUrl(url: string): string {
   let host: string;
@@ -55,16 +63,18 @@ export function cacheKeyForUrl(url: string): string {
   return segments.join("/");
 }
 
+/** Runs a git command and returns its trimmed stdout. */
 async function git(args: string[], cwd?: string): Promise<string> {
   const { stdout } = await exec("git", args, {
     cwd,
-    // Sin prompts de credenciales: un repo privado falla en vez de colgarse.
+    // No credential prompts: a private repo fails instead of hanging forever.
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: 10 * 1024 * 1024,
   });
   return stdout.trim();
 }
 
+/** HEAD commit of a directory, or null if it is not a git repo. */
 async function headCommit(dir: string): Promise<string | null> {
   try {
     return await git(["rev-parse", "HEAD"], dir);
@@ -83,8 +93,8 @@ async function exists(p: string): Promise<boolean> {
 }
 
 /**
- * Convierte la entrada del usuario (path local o URL de git) en un directorio local.
- * Las URLs se clonan con --depth 1 en un caché y se reutilizan en las siguientes llamadas.
+ * Converts the user's input (local path or git URL) into a local directory.
+ * URLs are cloned with --depth 1 into a cache and reused on later calls.
  */
 export async function resolveRepo(input: string, options: ResolveOptions = {}): Promise<ResolvedRepo> {
   if (!isRemoteUrl(input)) {
@@ -102,12 +112,12 @@ export async function resolveRepo(input: string, options: ResolveOptions = {}): 
     return { path: target, commit: await headCommit(target), url: input, fromCache: true };
   }
 
-  // Se clona en un dir temporal y después se renombra: si el clone falla a mitad,
-  // no queda un clon roto que la próxima llamada tome como válido.
+  // Clone into a temporary directory and rename it at the end: if the clone fails halfway,
+  // no broken clone is left behind for the next call to mistake for a valid one.
   await fs.mkdir(path.dirname(target), { recursive: true });
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
-    // "--" evita que una URL que empiece con "-" se interprete como flag de git.
+    // "--" stops a URL starting with "-" from being read as a git option.
     await git(["clone", "--depth", "1", "--quiet", "--", input, tmp]);
     await fs.rename(tmp, target);
   } catch (err) {

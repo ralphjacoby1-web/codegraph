@@ -45,7 +45,7 @@ describe("resolveRepo", () => {
     expect(second.fromCache).toBe(true);
     expect(second.path).toBe(first.path);
 
-    // El clon solo trae lo commiteado (el .gitignore del fixture dejó afuera debug.log, etc.).
+    // The clone only has committed files (the fixture's .gitignore kept debug.log etc. out of git).
     const files = (await scanRepo(first.path)).files.map((f) => f.path);
     expect(files).toContain("src/main.ts");
     expect(files).not.toContain("debug.log");

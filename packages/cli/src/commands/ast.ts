@@ -1,14 +1,10 @@
-import path from "node:path";
-import {
-  parseFile,
-  resolveRepo,
-  scanRepo,
-  type ParsedLines,
-  type ParsedTree,
-  type Range,
-  type SyntaxNode,
-} from "@codegraph/core";
+/**
+ * `codegraph ast <repo> <file>` — phase 2 debug command.
+ * Parses one file and prints its syntax tree (or its lines, for the fallback).
+ */
+import { parseFile, type ParsedLines, type ParsedTree, type SyntaxNode } from "@codegraph/core";
 import { InvalidArgumentError, type Command } from "commander";
+import { findRepoFile, formatLineRange } from "../shared.ts";
 
 type AstOptions = { json?: boolean; depth?: number };
 
@@ -21,20 +17,7 @@ export function registerAstCommand(program: Command): void {
     .option("--json", "salida JSON cruda (ParsedFile)")
     .option("--depth <n>", "profundidad máxima del árbol a imprimir", parsePositiveInt)
     .action(async (repo: string, file: string, opts: AstOptions) => {
-      const resolved = await resolveRepo(repo);
-      const relPath = toRepoPath(resolved.path, file);
-
-      // Se usa scanRepo para que el archivo pase por las mismas reglas que en `files`
-      // (.gitignore, binarios, tamaño) y para tener su FileEntry con el lenguaje.
-      const { files, excluded } = await scanRepo(resolved.path);
-      const entry = files.find((f) => f.path === relPath);
-      if (!entry) {
-        const why = excluded.find((e) => relPath === e.path || relPath.startsWith(`${e.path}/`));
-        throw new Error(
-          why ? `${relPath} está excluido (${why.reason}: ${why.path})` : `${relPath} no existe en el repo`,
-        );
-      }
-
+      const { repo: resolved, entry } = await findRepoFile(repo, file);
       const parsed = await parseFile(resolved.path, entry);
       if (opts.json) {
         console.log(JSON.stringify(parsed, null, 2));
@@ -44,27 +27,14 @@ export function registerAstCommand(program: Command): void {
     });
 }
 
+/** Commander option parser: rejects anything that is not an integer >= 1. */
 function parsePositiveInt(value: string): number {
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new InvalidArgumentError("tiene que ser un entero >= 1");
   return n;
 }
 
-/** Acepta "src\\a.ts", "./src/a.ts" o un path absoluto dentro del repo; devuelve "src/a.ts". */
-function toRepoPath(repoRoot: string, file: string): string {
-  const abs = path.resolve(repoRoot, file);
-  const rel = path.relative(repoRoot, abs);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${file} está fuera del repo`);
-  return rel.split(path.sep).join("/");
-}
-
-function formatRange(range: Range): string {
-  const { start, end } = range;
-  // El fin es exclusivo: si cae en la columna 0, el nodo en realidad termina en la línea anterior.
-  const lastLine = end.column === 0 && end.line > start.line ? end.line - 1 : end.line;
-  return start.line === lastLine ? `[${start.line}]` : `[${start.line}-${lastLine}]`;
-}
-
+/** One-line, quoted, truncated preview of a leaf's text. */
 function preview(text: string, max = 40): string {
   const oneLine = text.replace(/\s+/g, " ");
   return JSON.stringify(oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine);
@@ -74,6 +44,7 @@ function countNodes(node: SyntaxNode): number {
   return 1 + node.children.reduce((sum, child) => sum + countNodes(child), 0);
 }
 
+/** Indented tree: `field: type [lines] "leaf text"`, plus the list of parse problems. */
 function formatTree(parsed: ParsedTree, maxDepth?: number): string {
   const out: string[] = [];
   const errors = parsed.issues.length;
@@ -87,7 +58,7 @@ function formatTree(parsed: ParsedTree, maxDepth?: number): string {
     const field = node.field ? `${node.field}: ` : "";
     const text = node.text !== null && node.text !== "" ? ` ${preview(node.text)}` : "";
     const flag = node.isMissing ? "  ← MISSING" : node.isError ? "  ← ERROR" : "";
-    out.push(`${"  ".repeat(depth)}${field}${node.type} ${formatRange(node.range)}${text}${flag}`);
+    out.push(`${"  ".repeat(depth)}${field}${node.type} ${formatLineRange(node.range)}${text}${flag}`);
 
     if (maxDepth !== undefined && depth + 1 >= maxDepth && node.children.length > 0) {
       const hidden = countNodes(node) - 1;
@@ -108,6 +79,7 @@ function formatTree(parsed: ParsedTree, maxDepth?: number): string {
   return out.join("\n");
 }
 
+/** Fallback view: line number, indentation width and text. */
 function formatLines(parsed: ParsedLines): string {
   const out: string[] = [];
   const reason = parsed.language ? `sin gramática para ${parsed.language}` : "lenguaje desconocido";

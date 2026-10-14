@@ -1,8 +1,14 @@
+/**
+ * Line fallback for languages without a grammar.
+ *
+ * Without a grammar there is no structure to extract, so we keep the most useful raw material:
+ * each line with its number, text and indentation width (indentation hints at nesting).
+ */
 import type { SourceLine } from "./types.ts";
 
 const TAB_WIDTH = 4;
 
-/** Parte el texto en líneas ("\n" o "\r\n"). Un "\n" final no genera una línea vacía extra. */
+/** Splits text into lines ("\n" or "\r\n"). A trailing "\n" does not produce an extra empty line. */
 export function splitLines(source: string): string[] {
   if (source === "") return [];
   const lines = source.split(/\r?\n/);
@@ -10,6 +16,7 @@ export function splitLines(source: string): string[] {
   return lines;
 }
 
+/** Width of the leading whitespace, counting a tab as TAB_WIDTH columns. */
 function indentOf(text: string): number {
   let width = 0;
   for (const ch of text) {
@@ -20,7 +27,7 @@ function indentOf(text: string): number {
   return width;
 }
 
-/** Fallback para lenguajes sin gramática: cada línea con su número e indentación. */
+/** Fallback "parse": every line with its number and indentation. */
 export function parseLines(source: string): SourceLine[] {
   return splitLines(source).map((text, i) => {
     const isBlank = text.trim() === "";

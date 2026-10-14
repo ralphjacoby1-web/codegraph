@@ -1,7 +1,14 @@
 #!/usr/bin/env tsx
+/**
+ * codegraph CLI entry point.
+ *
+ * The CLI is a thin adapter: each command calls functions from `@codegraph/core` and only
+ * formats their output. Every phase adds one debug command that stays forever.
+ */
 import { Command } from "commander";
 import { registerAstCommand } from "./commands/ast.ts";
 import { registerFilesCommand } from "./commands/files.ts";
+import { registerSymbolsCommand } from "./commands/symbols.ts";
 
 const program = new Command()
   .name("codegraph")
@@ -10,7 +17,9 @@ const program = new Command()
 
 registerFilesCommand(program);
 registerAstCommand(program);
+registerSymbolsCommand(program);
 
+// parseAsync because the command actions are async; any error ends up here with a clean message.
 program.parseAsync().catch((err: unknown) => {
   console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
   process.exitCode = 1;

@@ -3,7 +3,7 @@ import { hasGrammar, parseSource } from "../../src/index.ts";
 
 describe("fallback por líneas", () => {
   it("un lenguaje sin gramática devuelve líneas con indentación", async () => {
-    // Go no tiene gramática todavía; CRLF a propósito.
+    // Go has no grammar yet; CRLF line endings on purpose.
     const code = "package main\r\n\r\nfunc main() {\r\n\tfmt.Println(1)\r\n    }\r\n";
     expect(hasGrammar("go")).toBe(false);
 
