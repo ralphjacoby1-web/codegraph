@@ -55,3 +55,22 @@ export type {
   ResolvedReference,
   UnresolvedReason,
 } from "./refs/types.ts";
+
+// Phase 5 — index: persist files, symbols and resolved references in SQLite, incrementally.
+export { indexRepo, type IndexOptions, type IndexResult } from "./indexing/indexRepo.ts";
+export { openIndex, type OpenedIndex, type OpenIndexOptions } from "./indexing/openIndex.ts";
+export { EXTRACTOR_VERSION } from "./indexing/extraction.ts";
+export { defaultDbPath, repoRecordFor } from "./indexing/repoId.ts";
+export { codegraphHome } from "./home.ts";
+export { hasUncommittedChanges } from "./repo/resolveRepo.ts";
+export { IndexNotFoundError } from "./store/types.ts";
+export type {
+  GraphEdge,
+  IndexedFile,
+  IndexRunStats,
+  NameQuery,
+  RepoRecord,
+  SnapshotInfo,
+  SnapshotReader,
+  SymbolStore,
+} from "./store/types.ts";

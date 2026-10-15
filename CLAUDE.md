@@ -17,7 +17,7 @@ Más adelante se expone como servidor MCP.
 
 ## Convenciones del código
 
-- Monorepo pnpm (`packages/core`, `packages/cli`, `packages/mcp-server`), ESM, TypeScript estricto, Node 20+.
+- Monorepo pnpm (`packages/core`, `packages/cli`, `packages/mcp-server`), ESM, TypeScript estricto, Node 20+ (Node 20 ya no tiene soporte: cuando se suba a >= 24.15 conviene pasar el índice a `node:sqlite`).
 - `core` no hace `console.log`: devuelve datos; el formateo es responsabilidad del adaptador.
 - En desarrollo los paquetes se consumen desde `src/` (sin build); `tsx` ejecuta y `tsc --noEmit` chequea tipos.
 - Paths de repo siempre relativos y con `/`, también en Windows.
@@ -30,6 +30,8 @@ Más adelante se expone como servidor MCP.
 - `pnpm codegraph ast <repo> <archivo> [--depth n] [--json]` — fase 2: árbol sintáctico (tree-sitter) o fallback por líneas.
 - `pnpm codegraph symbols <repo> [archivo] [--json]` — fase 3: con archivo, outline de sus definiciones; sin archivo, resumen del repo (por kind, por lenguaje, parciales, tiempo).
 - `pnpm codegraph refs <repo> [archivo] [--symbol <id|nombre>] [--json]` — fase 4: con archivo, referencias salientes agrupadas por símbolo; con `--symbol`, las entrantes; sin nada, resumen (estrategias, lenguajes, externas, sin resolver, más referenciados, tiempo).
+- `pnpm codegraph index <repo> [--rebuild] [--json]` — fase 5: indexa en SQLite (incremental) e imprime archivos nuevos/cambiados/sin cambios/borrados/fallidos, parseados, totales y tiempos por etapa. `--stats` lee el índice sin indexar; `--verify` compara lo guardado con el cálculo en memoria.
+- `files`, `ast`, `symbols` y `refs` siguen calculando en memoria (son de debug de cada fase); solo `index` escribe.
 - `pnpm test` / `pnpm typecheck`
 
 ## Parsing (fase 2)
@@ -62,3 +64,21 @@ Más adelante se expone como servidor MCP.
 - Scopes: una pila por función (parámetros, locales, `for`, `catch`, `with … as`, parámetros de tipo `<T>`); granularidad de función, no de bloque. Un nombre local tapa a los globales y no se emite.
 - Sobrecargas Java: se elige por cantidad de argumentos; si quedan varias, la primera y el resto en `candidates`. Redefiniciones Python: gana la última.
 - Fuera de la fase (anotado): inferencia de tipos, alias de tsconfig (`reason: "alias"`), paquetes del workspace por nombre (`@codegraph/core` sale externo), parameter properties de TS y atributos de instancia de Python (no son símbolos → `member-not-found`), scopes de bloque, imports dinámicos.
+
+## Índice (fase 5)
+
+- SQLite con `node-sqlite3-wasm` (SQLite compilado a WASM con un VFS sobre `fs`): nada nativo, funciona en Node 20. Solo `store/sqlite/driver.ts` importa la librería; pasar a `node:sqlite` (Node >= 24.15, nativo) es reescribir ese archivo. No soporta WAL: se usa el journal clásico (transacciones atómicas igual, sin lectores concurrentes a una escritura).
+- El resto del código habla con la interfaz `SymbolStore` / `SnapshotReader` (`store/types.ts`), asíncrona a propósito (un backend de red como Postgres no puede ser sincrónico).
+- Separación estricta: `indexRepo` es la única función que parsea y escribe. Las lecturas (`openIndex`) nunca indexan: si no hay snapshot para el repo y su commit actual, `IndexNotFoundError` dice qué comando correr.
+- `repoId`: URL normalizada (`github.com/owner/repo`, igual que el caché de clones); path local → `local:<path absoluto normalizado>` (no el remote: dos checkouts no se pisan). Snapshot = `repoId` + commit (`""` sin git) + `dirty`. Reindexar el mismo commit reemplaza su snapshot.
+- Base: un archivo por repo en `~/.codegraph/index/` (o `CODEGRAPH_HOME`, u opción `dbPath`), nunca dentro del repo indexado. Es dato derivado: si cambia `SCHEMA_VERSION`, la base se recrea.
+- Schema: `extractions` (contenido: por hash + lenguaje + versión, JSON comprimido, sin path) separado de las tablas del snapshot (`snapshots`, `snapshot_files`, `symbols`, `refs`, todas con `snapshot_id`; FKs diferidas) e `index_runs` (métricas de cada corrida).
+- La extracción se guarda SIN el path (ids locales `#Foo.bar:method`) y se rehidrata al cargar: el mismo contenido en otro path (renombre, copia) sale del caché. Clave: `(hash, language, EXTRACTOR_VERSION)`.
+- `EXTRACTOR_VERSION` (`indexing/extraction.ts`): SUBIRLA cuando cambie la salida de parsing/symbols/refs; si no, el caché devuelve resultados viejos.
+- Incremental: se clasifica cada archivo contra el snapshot base; si el commit ya está indexado y nada cambió, no se resuelve ni se escribe. Si algo cambió, la resolución se recalcula sobre TODO el repo desde el caché (es global: cambiar A cambia referencias de quien importa A) — medido: ~0,04 s en express. Escritura en UNA transacción.
+- Retención: 5 snapshots por repo; las extracciones que ningún snapshot usa se borran a los 7 días de su último uso (deshacer un cambio sale del caché).
+- Escritura con copia sombra: el snapshot se escribe en `<base>.tmp` (una transacción) y solo si todo sale bien se renombra sobre la base (reemplazo atómico). Motivo: con `node-sqlite3-wasm`, SQLite nunca aplica el `-journal` de un proceso que murió (el VFS informa nuestro propio lock como ajeno), así que una transacción grande interrumpida dejaba la base corrupta (pasó con microsoft/TypeScript). Si igual aparece una base dañada, `indexRepo` la borra y reindexa (es dato derivado).
+- Locks: `node-sqlite3-wasm` bloquea creando la carpeta `<base>.lock`; si el proceso muere queda huérfana. El driver registra cada proceso en `<base>.owners/<pid>` y al abrir borra el lock si ningún dueño está vivo. Con `node:sqlite` nada de esto hace falta (locks y journal reales del sistema operativo): es otra razón para migrar cuando se suba a Node 24.
+- Toda columna que sea FK hijo necesita índice (`symbols(snapshot_id, container_id)`): sin él, borrar un snapshot grande es cuadrático.
+- Clones con `core.longpaths=true` (Windows limita las rutas a 260 caracteres; repos como microsoft/TypeScript lo superan).
+- Límite conocido: los recorridos son recursivos; archivos con expresiones anidadas miles de niveles (tests de estrés) fallan con "Maximum call stack size exceeded" y quedan como `failed` sin frenar el indexado.

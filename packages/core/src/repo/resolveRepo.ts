@@ -6,9 +6,9 @@
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { codegraphHome } from "../home.ts";
 
 /** `execFile` returning a Promise instead of taking a callback. */
 const exec = promisify(execFile);
@@ -25,10 +25,12 @@ export type ResolvedRepo = {
 };
 
 export type ResolveOptions = {
-  /** Where clones are stored. Default: ~/.codegraph/repos */
+  /** Where clones are stored. Default: <codegraph home>/repos (~/.codegraph/repos). */
   cacheDir?: string;
   /** Delete the cached clone and clone again. */
   refresh?: boolean;
+  /** Never clone: if a URL is not in the cache yet, throw instead (used by read-only commands). */
+  noClone?: boolean;
 };
 
 const URL_PATTERN = /^(https?|ssh|git|file):\/\//i;
@@ -83,6 +85,18 @@ async function headCommit(dir: string): Promise<string | null> {
   }
 }
 
+/**
+ * True if a git working tree has uncommitted changes (modified, added, deleted or untracked
+ * files). False for clean trees and for directories that are not git repos.
+ */
+export async function hasUncommittedChanges(dir: string): Promise<boolean> {
+  try {
+    return (await git(["status", "--porcelain"], dir)) !== "";
+  } catch {
+    return false;
+  }
+}
+
 async function exists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -103,7 +117,7 @@ export async function resolveRepo(input: string, options: ResolveOptions = {}): 
     return { path: local, commit: await headCommit(local), url: null, fromCache: false };
   }
 
-  const cacheDir = options.cacheDir ?? path.join(os.homedir(), ".codegraph", "repos");
+  const cacheDir = options.cacheDir ?? path.join(codegraphHome(), "repos");
   const target = path.join(cacheDir, ...cacheKeyForUrl(input).split("/"));
 
   if (options.refresh) await fs.rm(target, { recursive: true, force: true });
@@ -111,6 +125,7 @@ export async function resolveRepo(input: string, options: ResolveOptions = {}): 
   if (await exists(target)) {
     return { path: target, commit: await headCommit(target), url: input, fromCache: true };
   }
+  if (options.noClone) throw new Error(`${input} no está clonado todavía en ${target}`);
 
   // Clone into a temporary directory and rename it at the end: if the clone fails halfway,
   // no broken clone is left behind for the next call to mistake for a valid one.
@@ -118,7 +133,9 @@ export async function resolveRepo(input: string, options: ResolveOptions = {}): 
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
     // "--" stops a URL starting with "-" from being read as a git option.
-    await git(["clone", "--depth", "1", "--quiet", "--", input, tmp]);
+    // core.longpaths: on Windows, paths over 260 characters (MAX_PATH) fail to check out unless
+    // git is told to use long paths (big repos like microsoft/TypeScript need it). Ignored elsewhere.
+    await git(["-c", "core.longpaths=true", "clone", "--depth", "1", "--quiet", "--", input, tmp]);
     await fs.rename(tmp, target);
   } catch (err) {
     await fs.rm(tmp, { recursive: true, force: true });

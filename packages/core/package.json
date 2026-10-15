@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "ignore": "^6.0.2",
+    "node-sqlite3-wasm": "0.8.60",
     "tree-sitter-java": "0.23.5",
     "tree-sitter-javascript": "0.25.0",
     "tree-sitter-python": "0.25.0",
