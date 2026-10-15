@@ -38,3 +38,20 @@ export type {
   SymbolFailure,
   SymbolKind,
 } from "./symbols/types.ts";
+
+// Phase 4 — refs: find references (calls, types, inheritance, imports…) and resolve them.
+export { extractReferences } from "./refs/extract.ts";
+export { resolveReferences } from "./refs/resolve.ts";
+export { extractRepoReferences } from "./refs/repo.ts";
+export type {
+  FileReferences,
+  ImportBinding,
+  ModuleInfo,
+  RawReference,
+  Receiver,
+  RefKind,
+  RepoReferences,
+  ResolutionStrategy,
+  ResolvedReference,
+  UnresolvedReason,
+} from "./refs/types.ts";

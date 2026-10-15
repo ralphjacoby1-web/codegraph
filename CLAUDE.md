@@ -29,6 +29,7 @@ Más adelante se expone como servidor MCP.
 - `pnpm codegraph files <path|url>` — fase 1: lista los archivos indexables de un repo.
 - `pnpm codegraph ast <repo> <archivo> [--depth n] [--json]` — fase 2: árbol sintáctico (tree-sitter) o fallback por líneas.
 - `pnpm codegraph symbols <repo> [archivo] [--json]` — fase 3: con archivo, outline de sus definiciones; sin archivo, resumen del repo (por kind, por lenguaje, parciales, tiempo).
+- `pnpm codegraph refs <repo> [archivo] [--symbol <id|nombre>] [--json]` — fase 4: con archivo, referencias salientes agrupadas por símbolo; con `--symbol`, las entrantes; sin nada, resumen (estrategias, lenguajes, externas, sin resolver, más referenciados, tiempo).
 - `pnpm test` / `pnpm typecheck`
 
 ## Parsing (fase 2)
@@ -49,3 +50,15 @@ Más adelante se expone como servidor MCP.
 - Archivos sin gramática: `status: "unsupported"` y cero símbolos. No se adivina con regex. Con errores de sintaxis: `status: "partial"` con lo extraído de las partes sanas (los nodos ERROR se recorren).
 - JS/CommonJS: `exports.x = function`, `obj.x = function`, `X.prototype.y = function` (contenedor `X` si existe) y `module.exports = function` cuentan como definiciones; `const x = require(...)` no (es un import).
 - Docs: `/** */` como hermano inmediato anterior (se tolera una línea en blanco) o docstring de Python; se guarda la primera oración (máx. 200 caracteres).
+
+## Referencias (fase 4)
+
+- Dos pasos puros: `extractReferences(parsed, fileSymbols)` por archivo (sintáctico: referencias crudas + tabla de imports; recibe los símbolos del mismo archivo para `fromSymbolId` y para no contar los nombres de las definiciones) y `resolveReferences(symbols, fileRefs)` a nivel repo. `extractRepoReferences` parsea cada archivo una sola vez.
+- Tipos de referencia: `call` (incluye decoradores), `type` (anotaciones, genéricos, `new`, anotaciones Java), `extends`, `implements`, `import` (un nombre por binding, también re-exports), `use` (el resto).
+- Reglas por lenguaje en `refs/rules/<lenguaje>.ts`: datos (calls, members, contexts, scopes, builtins, genericMethods) + funciones para lo que no es tabla (`readImports`, `readModuleInfo`, `resolveModule`). El extractor y el resolver no cambian al agregar un lenguaje.
+- Estrategias, de más segura a menos: `local` → `import` → `member` (this/self/super, `Clase.miembro`, miembros sin calificar en Java, cuerpo de clase en Python; busca en superclases del repo) → `package` (Java) → `external` (módulo externo o builtin) → `name` (heurística) → `ambiguous` / `unresolved` con `reason`. Nada se descarta en silencio.
+- Heurística por nombre: solo para `obj.m()` con `obj` de tipo desconocido, solo contra MÉTODOS exportados, solo si hay uno; con varios → `ambiguous` con `candidates`. Nunca para nombres genéricos de la stdlib (`get`, `push`, `append`…: `genericMethods`), ni para nombres sueltos (sin import no pueden ser de otro archivo).
+- Lecturas de propiedades sobre receptores desconocidos (`obj.length`) no se emiten: sin tipos no hay forma de resolverlas. Las escrituras (`self.x = …`, `exports.y = …`) tampoco son usos.
+- Scopes: una pila por función (parámetros, locales, `for`, `catch`, `with … as`, parámetros de tipo `<T>`); granularidad de función, no de bloque. Un nombre local tapa a los globales y no se emite.
+- Sobrecargas Java: se elige por cantidad de argumentos; si quedan varias, la primera y el resto en `candidates`. Redefiniciones Python: gana la última.
+- Fuera de la fase (anotado): inferencia de tipos, alias de tsconfig (`reason: "alias"`), paquetes del workspace por nombre (`@codegraph/core` sale externo), parameter properties de TS y atributos de instancia de Python (no son símbolos → `member-not-found`), scopes de bloque, imports dinámicos.

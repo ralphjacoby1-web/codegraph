@@ -26,7 +26,7 @@ export async function findRepoFile(repo: string, file: string): Promise<{ repo: 
 }
 
 /** Accepts "src\\a.ts", "./src/a.ts" or an absolute path inside the repo; returns "src/a.ts". */
-function toRepoPath(repoRoot: string, file: string): string {
+export function toRepoPath(repoRoot: string, file: string): string {
   const abs = path.resolve(repoRoot, file);
   const rel = path.relative(repoRoot, abs);
   if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${file} está fuera del repo`);
