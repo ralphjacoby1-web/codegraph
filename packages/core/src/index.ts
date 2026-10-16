@@ -74,3 +74,29 @@ export type {
   SnapshotReader,
   SymbolStore,
 } from "./store/types.ts";
+
+// Phase 6 — rank: PageRank over the reference graph (global, stored by the indexer; or personalized).
+export { rankGraph, sortByScore } from "./rank/pagerank.ts";
+export {
+  buildFileRankGraph,
+  buildSymbolRankGraph,
+  FILE_NODE_PREFIX,
+  KIND_CONFIDENCE,
+  pathOfNode,
+  RANK_VERSION,
+  STRATEGY_CONFIDENCE,
+} from "./rank/weights.ts";
+export { graphEdgesFromReferences } from "./rank/graphEdges.ts";
+export {
+  computeGlobalRank,
+  DEFAULT_FOCUS_WEIGHT,
+  rankFromIndex,
+  resolveFocus,
+  totalScores,
+  type RankedEntry,
+  type RankFocus,
+  type RankQuery,
+  type RankReport,
+} from "./rank/rank.ts";
+export type { PageRankOptions, PageRankResult, RankEdge, RankGraph, RankGraphKind } from "./rank/types.ts";
+export type { RankScoreRow, RankWrite } from "./store/types.ts";

@@ -9,6 +9,7 @@ import { Command } from "commander";
 import { registerAstCommand } from "./commands/ast.ts";
 import { registerFilesCommand } from "./commands/files.ts";
 import { registerIndexCommand } from "./commands/index.ts";
+import { registerRankCommand } from "./commands/rank.ts";
 import { registerRefsCommand } from "./commands/refs.ts";
 import { registerSymbolsCommand } from "./commands/symbols.ts";
 
@@ -22,6 +23,7 @@ registerAstCommand(program);
 registerSymbolsCommand(program);
 registerRefsCommand(program);
 registerIndexCommand(program);
+registerRankCommand(program);
 
 // parseAsync because the command actions are async; any error ends up here with a clean message.
 program.parseAsync().catch((err: unknown) => {

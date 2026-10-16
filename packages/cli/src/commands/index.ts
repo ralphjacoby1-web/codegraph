@@ -72,7 +72,7 @@ function runLines(run: IndexRunStats): string[] {
       : `Parseados: ${n(run.filesParsed)} (${n(total - run.filesParsed - run.filesFailed)} desde el caché por hash)`,
     `Símbolos: ${n(run.symbolCount)} · Referencias: ${n(run.referenceCount)}`,
     `Tiempo:   escanear ${seconds(run.scanMs)} · extraer ${seconds(run.extractMs)} · resolver ${seconds(run.resolveMs)} · ` +
-      `escribir ${seconds(run.writeMs)} · total ${seconds(run.totalMs)}`,
+      `ranking ${seconds(run.rankMs)} · escribir ${seconds(run.writeMs)} · total ${seconds(run.totalMs)}`,
   ];
 }
 
@@ -84,6 +84,9 @@ function formatResult(r: IndexResult): string {
     "",
     ...runLines(r.run),
   ];
+  if (r.rankOnly) {
+    lines.push("", "Los archivos no cambiaron: solo se recalculó el ranking (cambió RANK_VERSION).");
+  }
   if (r.recoveredFromCorruption) {
     lines.push("", "Aviso: la base estaba dañada; se borró y se reindexó todo desde cero.");
   }

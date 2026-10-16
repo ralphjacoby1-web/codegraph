@@ -98,7 +98,7 @@ export function rowToFile(row: SqlRow): IndexedFile {
 export const RUN_COLUMNS = [
   "repo_id", "commit_sha", "started_at", "extractor_version", "rebuild", "up_to_date",
   "files_new", "files_changed", "files_unchanged", "files_deleted", "files_failed", "files_parsed",
-  "symbol_count", "reference_count", "scan_ms", "extract_ms", "resolve_ms", "write_ms", "total_ms",
+  "symbol_count", "reference_count", "scan_ms", "extract_ms", "resolve_ms", "rank_ms", "write_ms", "total_ms",
 ] as const;
 
 export function runToRow(repoId: string, commit: string, r: IndexRunStats): SqlValue[] {
@@ -106,7 +106,8 @@ export function runToRow(repoId: string, commit: string, r: IndexRunStats): SqlV
     repoId, commit, r.startedAt, r.extractorVersion, r.rebuild ? 1 : 0, r.upToDate ? 1 : 0,
     r.filesNew, r.filesChanged, r.filesUnchanged, r.filesDeleted, r.filesFailed, r.filesParsed,
     r.symbolCount, r.referenceCount,
-    Math.round(r.scanMs), Math.round(r.extractMs), Math.round(r.resolveMs), Math.round(r.writeMs), Math.round(r.totalMs),
+    Math.round(r.scanMs), Math.round(r.extractMs), Math.round(r.resolveMs), Math.round(r.rankMs),
+    Math.round(r.writeMs), Math.round(r.totalMs),
   ];
 }
 
@@ -128,6 +129,7 @@ export function rowToRun(row: SqlRow): IndexRunStats & { commit: string } {
     scanMs: num(row.scan_ms),
     extractMs: num(row.extract_ms),
     resolveMs: num(row.resolve_ms),
+    rankMs: num(row.rank_ms),
     writeMs: num(row.write_ms),
     totalMs: num(row.total_ms),
   };

@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import type { RankEdge, RankGraphKind } from "../../rank/types.ts";
 import type { ResolvedReference } from "../../refs/types.ts";
 import type { CodeSymbol } from "../../symbols/types.ts";
 import {
@@ -25,6 +26,8 @@ import {
   type IndexedFile,
   type IndexRunStats,
   type NameQuery,
+  type RankScoreRow,
+  type RankWrite,
   type SnapshotInfo,
   type SnapshotReader,
   type SnapshotState,
@@ -130,6 +133,7 @@ export class SqliteSymbolStore implements SymbolStore {
       snapshotId: Number(row.id),
       commit: String(row.commit_sha),
       extractorVersion: String(row.extractor_version),
+      rankVersion: row.rank_version === null || row.rank_version === undefined ? null : String(row.rank_version),
       files,
     };
   }
@@ -148,6 +152,35 @@ export class SqliteSymbolStore implements SymbolStore {
 
   /** Writes into a shadow copy and atomically replaces the database with it (see the file header). */
   async writeSnapshot(w: SnapshotWrite): Promise<void> {
+    this.shadowWrite(() => this.writeTransaction(w));
+  }
+
+  async replaceRank(repoId: string, commit: string, rank: RankWrite, run: IndexRunStats): Promise<void> {
+    this.shadowWrite(() => {
+      const db = this.db;
+      const started = performance.now();
+      db.exec("BEGIN");
+      try {
+        const row = db.get("SELECT id FROM snapshots WHERE repo_id = ? AND commit_sha = ?", [repoId, commit]);
+        if (!row) throw new IndexNotFoundError(repoId, commit);
+        const snapshotId = Number(row.id);
+        this.deleteRank(snapshotId);
+        this.insertRank(snapshotId, rank);
+        const writeMs = performance.now() - started;
+        this.insertRun(repoId, commit, { ...run, writeMs, totalMs: run.totalMs + writeMs });
+        db.exec("COMMIT");
+      } catch (err) {
+        if (db.inTransaction) db.exec("ROLLBACK");
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Runs `write` against a copy of the database and, if it succeeds, atomically replaces the
+   * database with the copy. On failure the original file was never touched.
+   */
+  private shadowWrite(write: () => void): void {
     const shadowFile = `${this.file}.tmp`;
     removeDatabaseFiles(shadowFile);
     this.db.close(); // Windows cannot rename over a file that is still open
@@ -156,7 +189,7 @@ export class SqliteSymbolStore implements SymbolStore {
       fs.copyFileSync(this.file, shadowFile);
       shadow = openMain(shadowFile);
       this.db = shadow;
-      this.writeTransaction(w);
+      write();
       shadow.close();
       shadow = null;
       fs.renameSync(shadowFile, this.file); // the atomic step: old or new, never half
@@ -196,6 +229,7 @@ export class SqliteSymbolStore implements SymbolStore {
       );
       this.insertMany("symbols", insertSql("symbols", SYMBOL_COLUMNS), w.symbols.map((s) => symbolToRow(snapshotId, s)));
       this.insertMany("refs", insertSql("refs", REF_COLUMNS), w.references.map((r) => refToRow(snapshotId, r)));
+      this.insertRank(snapshotId, w.rank);
       this.insertMany(
         "extractions",
         // REPLACE: a freshly computed extraction (e.g. with --rebuild) wins over an older copy.
@@ -235,10 +269,31 @@ export class SqliteSymbolStore implements SymbolStore {
   }
 
   private deleteSnapshot(snapshotId: number): void {
+    this.deleteRank(snapshotId);
     for (const table of ["refs", "symbols", "snapshot_files"]) {
       this.db.run(`DELETE FROM ${table} WHERE snapshot_id = ?`, [snapshotId]);
     }
     this.db.run("DELETE FROM snapshots WHERE id = ?", [snapshotId]);
+  }
+
+  private deleteRank(snapshotId: number): void {
+    this.db.run("DELETE FROM rank_scores WHERE snapshot_id = ?", [snapshotId]);
+    this.db.run("DELETE FROM rank_edges WHERE snapshot_id = ?", [snapshotId]);
+    this.db.run("UPDATE snapshots SET rank_version = NULL WHERE id = ?", [snapshotId]);
+  }
+
+  private insertRank(snapshotId: number, rank: RankWrite): void {
+    this.insertMany(
+      "rank_scores",
+      insertSql("rank_scores", ["snapshot_id", "graph", "node_id", "parent_id", "score", "total_score"]),
+      rank.scores.map((r) => [snapshotId, r.graph, r.nodeId, r.parentId, r.score, r.totalScore]),
+    );
+    this.insertMany(
+      "rank_edges",
+      insertSql("rank_edges", ["snapshot_id", "graph", "from_id", "to_id", "strength", "confidence"]),
+      rank.edges.map((e) => [snapshotId, e.graph, e.from, e.to, e.strength, e.confidence]),
+    );
+    this.db.run("UPDATE snapshots SET rank_version = ? WHERE id = ?", [rank.version, snapshotId]);
   }
 
   /**
@@ -301,6 +356,7 @@ export class SqliteSymbolStore implements SymbolStore {
       commit: String(row.commit_sha),
       dirty: row.dirty === 1,
       extractorVersion: String(row.extractor_version),
+      rankVersion: row.rank_version === null || row.rank_version === undefined ? null : String(row.rank_version),
       indexedAt: String(row.indexed_at),
       fileCount: count("snapshot_files"),
       symbolCount: count("symbols"),
@@ -367,26 +423,78 @@ class SqliteSnapshotReader implements SnapshotReader {
     return this.refs("1 = 1", []);
   }
 
+  /**
+   * Symbol → symbol edges. References made from a file's top-level code (no `from_symbol_id`) come
+   * with the file path as source and `fromKind: "file"`, so they are not lost.
+   */
   async symbolGraph(): Promise<GraphEdge[]> {
-    return this.edges("from_symbol_id", "target_id", "from_symbol_id IS NOT NULL AND target_id IS NOT NULL");
+    return this.edges(
+      "COALESCE(from_symbol_id, path)",
+      "CASE WHEN from_symbol_id IS NULL THEN 'file' ELSE 'symbol' END",
+      "target_id",
+      "target_id IS NOT NULL",
+    );
   }
 
   async fileGraph(): Promise<GraphEdge[]> {
-    return this.edges("path", "target_path", "target_path IS NOT NULL AND target_path != path");
+    return this.edges("path", "'file'", "target_path", "target_path IS NOT NULL AND target_path != path");
+  }
+
+  async file(path: string): Promise<IndexedFile | null> {
+    const row = this.db.get("SELECT * FROM snapshot_files WHERE snapshot_id = ? AND path = ?", [this.id, path]);
+    return row ? rowToFile(row) : null;
+  }
+
+  async rankScores(graph: RankGraphKind, options: { limit?: number } = {}): Promise<RankScoreRow[]> {
+    const rows = this.db.all(
+      `SELECT node_id, parent_id, score, total_score FROM rank_scores WHERE snapshot_id = ? AND graph = ?
+       ORDER BY score DESC, node_id LIMIT ?`,
+      [this.id, graph, options.limit ?? -1],
+    );
+    return rows.map((r) => ({
+      graph,
+      nodeId: String(r.node_id),
+      parentId: r.parent_id === null ? null : String(r.parent_id),
+      score: Number(r.score),
+      totalScore: Number(r.total_score),
+    }));
+  }
+
+  async rankEdges(graph: RankGraphKind): Promise<RankEdge[]> {
+    return this.db
+      .all("SELECT from_id, to_id, strength, confidence FROM rank_edges WHERE snapshot_id = ? AND graph = ? ORDER BY from_id, to_id", [this.id, graph])
+      .map((r) => ({ from: String(r.from_id), to: String(r.to_id), strength: Number(r.strength), confidence: Number(r.confidence) }));
+  }
+
+  async referenceCounts(ids: readonly string[], options: { byPath?: boolean } = {}): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    const column = options.byPath ? "target_path" : "target_id";
+    const extra = options.byPath ? " AND target_path != path" : "";
+    // In chunks: SQLite limits the number of "?" parameters in one statement.
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db.all(
+        `SELECT ${column} AS id, count(*) AS n FROM refs WHERE snapshot_id = ? AND ${column} IN (${chunk.map(() => "?").join(", ")})${extra} GROUP BY ${column}`,
+        [this.id, ...chunk],
+      );
+      for (const r of rows) counts.set(String(r.id), Number(r.n));
+    }
+    return counts;
   }
 
   private refs(where: string, params: SqlValue[]): ResolvedReference[] {
     return this.db.all(`SELECT * FROM refs WHERE snapshot_id = ? AND ${where} ORDER BY id`, [this.id, ...params]).map(rowToRef);
   }
 
-  private edges(fromColumn: string, toColumn: string, where: string): GraphEdge[] {
+  private edges(fromExpr: string, fromKindExpr: string, toColumn: string, where: string): GraphEdge[] {
     const rows = this.db.all(
-      `SELECT ${fromColumn} AS f, ${toColumn} AS t, kind, strategy, count(*) AS n FROM refs
-       WHERE snapshot_id = ? AND ${where} GROUP BY f, t, kind, strategy ORDER BY f, t`,
+      `SELECT ${fromExpr} AS f, ${fromKindExpr} AS fk, ${toColumn} AS t, kind, strategy, count(*) AS n FROM refs
+       WHERE snapshot_id = ? AND ${where} GROUP BY f, fk, t, kind, strategy ORDER BY f, t, kind, strategy`,
       [this.id],
     );
     return rows.map((r) => ({
       from: String(r.f),
+      fromKind: String(r.fk) as GraphEdge["fromKind"],
       to: String(r.t),
       kind: String(r.kind) as GraphEdge["kind"],
       strategy: String(r.strategy) as GraphEdge["strategy"],

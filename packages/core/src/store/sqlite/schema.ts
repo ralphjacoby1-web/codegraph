@@ -17,7 +17,7 @@
  */
 
 /** Bump when the tables change; older databases are dropped and recreated. */
-export const SCHEMA_VERSION = "3";
+export const SCHEMA_VERSION = "4";
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   commit_sha        TEXT NOT NULL,   -- '' when the directory is not a git repo
   dirty             INTEGER NOT NULL,
   extractor_version TEXT NOT NULL,
+  rank_version      TEXT,            -- RANK_VERSION of the stored ranking (phase 6)
   indexed_at        TEXT NOT NULL,
   UNIQUE (repo_id, commit_sha)
 );
@@ -131,9 +132,34 @@ CREATE TABLE IF NOT EXISTS index_runs (
   files_deleted INTEGER NOT NULL, files_failed INTEGER NOT NULL, files_parsed INTEGER NOT NULL,
   symbol_count INTEGER NOT NULL, reference_count INTEGER NOT NULL,
   scan_ms INTEGER NOT NULL, extract_ms INTEGER NOT NULL, resolve_ms INTEGER NOT NULL,
-  write_ms INTEGER NOT NULL, total_ms INTEGER NOT NULL
+  rank_ms INTEGER NOT NULL, write_ms INTEGER NOT NULL, total_ms INTEGER NOT NULL
 );
+
+-- Ranking (phase 6). The global PageRank of each graph ("symbol" or "file") and the weighted graph
+-- itself, so a personalized ranking does not have to re-aggregate every reference on each query.
+CREATE TABLE IF NOT EXISTS rank_scores (
+  snapshot_id INTEGER NOT NULL,
+  graph       TEXT NOT NULL,          -- symbol | file
+  node_id     TEXT NOT NULL,
+  parent_id   TEXT,                   -- container symbol, for class members
+  score       REAL NOT NULL,
+  total_score REAL NOT NULL,
+  PRIMARY KEY (snapshot_id, graph, node_id)
+);
+CREATE INDEX IF NOT EXISTS rank_scores_top ON rank_scores (snapshot_id, graph, score DESC, node_id);
+
+CREATE TABLE IF NOT EXISTS rank_edges (
+  snapshot_id INTEGER NOT NULL,
+  graph       TEXT NOT NULL,
+  from_id     TEXT NOT NULL,
+  to_id       TEXT NOT NULL,
+  strength    REAL NOT NULL,
+  confidence  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rank_edges_graph ON rank_edges (snapshot_id, graph);
 `;
 
 /** Tables in dependency order (children first), for dropping. */
-export const ALL_TABLES = ["refs", "symbols", "snapshot_files", "snapshots", "index_runs", "extractions", "repos", "meta"];
+export const ALL_TABLES = [
+  "rank_edges", "rank_scores", "refs", "symbols", "snapshot_files", "snapshots", "index_runs", "extractions", "repos", "meta",
+];

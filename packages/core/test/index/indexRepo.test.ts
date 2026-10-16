@@ -188,6 +188,7 @@ describe("indexRepo", () => {
         symbols: [...symbols, symbols[0] as CodeSymbol],
         references,
         newExtractions: [],
+        rank: { version: "test", scores: [], edges: [] },
         run: first.run,
         keepSnapshots: 5,
       });
@@ -222,7 +223,8 @@ describe("indexRepo ante fallas reales", () => {
     await fs.writeFile(
       writeJson,
       JSON.stringify({ ...snapshot, repo: first.repo, commit: first.commit, dirty: false,
-        extractorVersion: first.run.extractorVersion, newExtractions: [], run: first.run, keepSnapshots: 5 }),
+        extractorVersion: first.run.extractorVersion, newExtractions: [], run: first.run, keepSnapshots: 5,
+        rank: { version: "test", scores: [], edges: [] } }),
     );
     const storeModule = pathToFileURL(path.resolve(__dirname, "../../src/store/sqlite/store.ts")).href;
     const script = path.join(dbDir, "crash.mts");

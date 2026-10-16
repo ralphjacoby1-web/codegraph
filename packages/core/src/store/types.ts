@@ -14,6 +14,7 @@
  *   file's content (plus language and extractor version), so it is cached by content hash and
  *   shared by every snapshot that has a file with that content.
  */
+import type { RankEdge, RankGraphKind } from "../rank/types.ts";
 import type { RefKind, ResolutionStrategy, ResolvedReference } from "../refs/types.ts";
 import type { CodeSymbol, ExtractionStatus } from "../symbols/types.ts";
 
@@ -48,8 +49,34 @@ export type IndexRunStats = {
   scanMs: number;
   extractMs: number;
   resolveMs: number;
+  /** Building the weighted graphs and computing the global PageRank (phase 6). */
+  rankMs: number;
   writeMs: number;
   totalMs: number;
+};
+
+/** One node of a stored ranking. */
+export type RankScoreRow = {
+  graph: RankGraphKind;
+  /** Symbol id, "file:<path>" (top-level code node of the symbol graph), or a path (file graph). */
+  nodeId: string;
+  /** Container symbol (for class members), else null. Lets totals be computed without reading symbols. */
+  parentId: string | null;
+  /** Global PageRank score (sums to 1 per graph). */
+  score: number;
+  /** score + the totalScore of every member (for containers); equal to score otherwise. */
+  totalScore: number;
+};
+
+/** One weighted edge of a stored rank graph. */
+export type StoredRankEdge = RankEdge & { graph: RankGraphKind };
+
+/** The ranking of a snapshot, as stored by the indexer. */
+export type RankWrite = {
+  /** RANK_VERSION it was computed with. */
+  version: string;
+  scores: RankScoreRow[];
+  edges: StoredRankEdge[];
 };
 
 /** Identity of a repo in the index. */
@@ -66,6 +93,8 @@ export type SnapshotState = {
   snapshotId: number;
   commit: string;
   extractorVersion: string;
+  /** RANK_VERSION of the stored ranking, or null if there is none. */
+  rankVersion: string | null;
   /** path → content hash and language. */
   files: Map<string, { hash: string; language: string | null }>;
 };
@@ -87,6 +116,8 @@ export type SnapshotWrite = {
   references: ResolvedReference[];
   /** Extractions computed in this run (cache misses), to add to the cache. */
   newExtractions: EncodedExtraction[];
+  /** The global ranking (phase 6), computed from `references`. */
+  rank: RankWrite;
   run: IndexRunStats;
   /** How many snapshots of this repo to keep (older ones are pruned). */
   keepSnapshots: number;
@@ -99,6 +130,8 @@ export type SnapshotInfo = {
   commit: string;
   dirty: boolean;
   extractorVersion: string;
+  /** RANK_VERSION of the stored ranking, or null if there is none. */
+  rankVersion: string | null;
   indexedAt: string;
   fileCount: number;
   symbolCount: number;
@@ -107,8 +140,13 @@ export type SnapshotInfo = {
 
 /** An aggregated edge of the reference graph (input for PageRank in phase 6). */
 export type GraphEdge = {
-  /** Symbol id (symbol graph) or file path (file graph). */
+  /**
+   * Source: a symbol id, or a file path when the references come from the file's top-level code
+   * (outside any symbol: scripts, module setup, test callbacks). See `fromKind`.
+   */
   from: string;
+  /** "symbol" if `from` is a symbol id, "file" if it is a path (always "file" in the file graph). */
+  fromKind: "symbol" | "file";
   to: string;
   kind: RefKind;
   strategy: ResolutionStrategy;
@@ -140,6 +178,19 @@ export interface SnapshotReader {
   symbolGraph(): Promise<GraphEdge[]>;
   /** file → file edges (other file only), grouped by kind and strategy. */
   fileGraph(): Promise<GraphEdge[]>;
+
+  // ---- ranking (phase 6) ----
+  /** One file of the snapshot, or null. */
+  file(path: string): Promise<IndexedFile | null>;
+  /** Stored global ranking, best first (ties by id). Without `limit`, every node of the graph. */
+  rankScores(graph: RankGraphKind, options?: { limit?: number }): Promise<RankScoreRow[]>;
+  /** Stored weighted graph (for personalized PageRank). */
+  rankEdges(graph: RankGraphKind): Promise<RankEdge[]>;
+  /**
+   * How many references point to each id: to a symbol (`target_id`), or with `byPath`, to a file
+   * from another file (`target_path`).
+   */
+  referenceCounts(ids: readonly string[], options?: { byPath?: boolean }): Promise<Map<string, number>>;
 }
 
 /** The storage backend. */
@@ -153,6 +204,8 @@ export interface SymbolStore {
   writeSnapshot(write: SnapshotWrite): Promise<void>;
   /** Records a run that changed nothing (the snapshot is up to date). */
   recordRun(repoId: string, commit: string, run: IndexRunStats): Promise<void>;
+  /** Replaces only the stored ranking of a snapshot (when RANK_VERSION changed but no file did). */
+  replaceRank(repoId: string, commit: string, rank: RankWrite, run: IndexRunStats): Promise<void>;
 
   // ---- reading ----
   /** Opens a snapshot for reading; throws `IndexNotFoundError` if it does not exist. */

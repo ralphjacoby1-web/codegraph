@@ -12,12 +12,19 @@
  *  6. resolve the references of the WHOLE repo again, from the extractions (pure, in memory, no
  *     parsing). Resolution is global: changing file A can change the resolved references of a file B
  *     that imports A, so resolving only the changed files would leave B stale;
+ *  6b. compute the global ranking (phase 6): weighted graphs + PageRank, from the resolved references;
  *  7. write the new snapshot in one transaction (all or nothing).
+ *
+ * Special case: if nothing changed but the ranking was computed with another RANK_VERSION (the
+ * weights changed), only the ranking is recomputed from the stored graph — no parsing, no resolving.
  */
 import { performance } from "node:perf_hooks";
 import { scanRepo } from "../files/listFiles.ts";
 import { parseFile } from "../parsing/parse.ts";
 import { extractReferences } from "../refs/extract.ts";
+import { graphEdgesFromReferences } from "../rank/graphEdges.ts";
+import { computeGlobalRank } from "../rank/rank.ts";
+import { RANK_VERSION } from "../rank/weights.ts";
 import { resolveReferences } from "../refs/resolve.ts";
 import type { FileReferences } from "../refs/types.ts";
 import { hasUncommittedChanges, resolveRepo } from "../repo/resolveRepo.ts";
@@ -61,6 +68,8 @@ export type IndexResult = {
   failures: SymbolFailure[];
   /** True if the database was found corrupt, deleted, and rebuilt in this run. */
   recoveredFromCorruption: boolean;
+  /** True if only the ranking was recomputed (files unchanged, RANK_VERSION changed). */
+  rankOnly: boolean;
 };
 
 /** Indexes (or re-indexes, incrementally) a repo given as a local path or a git URL. */
@@ -101,15 +110,31 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       for (const path of base?.files.keys() ?? []) if (!current.has(path)) counts.filesDeleted++;
 
       // 4. fast path: this commit is indexed with these exact files and rules
-      const upToDate =
+      const filesUpToDate =
         base !== null && base.commit === commit && base.extractorVersion === version && !rebuild &&
         counts.filesNew === 0 && counts.filesChanged === 0 && counts.filesDeleted === 0;
-      if (upToDate) {
+      if (filesUpToDate && base.rankVersion === RANK_VERSION) {
         const info = (await store.openSnapshot(repo.repoId, commit)).info;
-        const run = makeRun({ startedAt, version, rebuild, upToDate, counts, scanMs, started,
+        const run = makeRun({ startedAt, version, rebuild, upToDate: true, counts, scanMs, started,
           filesFailed: 0, filesParsed: 0, symbolCount: info.symbolCount, referenceCount: info.referenceCount });
         await store.recordRun(repo.repoId, commit, run);
-        return { repo, commit, dirty, dbPath, run, failures: [], recoveredFromCorruption: false };
+        return { repo, commit, dirty, dbPath, run, failures: [], recoveredFromCorruption: false, rankOnly: false };
+      }
+      if (filesUpToDate) {
+        // 4b. only the ranking is stale: recompute it from what the index already has.
+        const reader = await store.openSnapshot(repo.repoId, commit);
+        t = performance.now();
+        const [symbolEdges, fileEdges, stored, files] = await Promise.all([
+          reader.symbolGraph(), reader.fileGraph(), reader.allSymbols(), reader.files(),
+        ]);
+        const rank = computeGlobalRank({ symbolEdges, fileEdges, symbols: stored, paths: files.map((f) => f.path) });
+        const rankMs = performance.now() - t;
+        const rankRun = { startedAt, version, rebuild, upToDate: false, counts, scanMs, started, rankMs,
+          filesFailed: 0, filesParsed: 0, symbolCount: reader.info.symbolCount, referenceCount: reader.info.referenceCount };
+        t = performance.now();
+        await store.replaceRank(repo.repoId, commit, rank, makeRun(rankRun));
+        const run = makeRun({ ...rankRun, writeMs: performance.now() - t });
+        return { repo, commit, dirty, dbPath, run, failures: [], recoveredFromCorruption: false, rankOnly: true };
       }
 
       // 5. extraction: cache hit by (hash, language, version), or parse
@@ -156,9 +181,15 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       const references = resolveReferences(symbols, fileRefs);
       const resolveMs = performance.now() - t;
 
-      // 7. write everything in one transaction
+      // 6b. global ranking from the resolved references
       t = performance.now();
       const allSymbols = symbols.flatMap((f) => f.symbols);
+      const { symbolEdges, fileEdges } = graphEdgesFromReferences(references);
+      const rank = computeGlobalRank({ symbolEdges, fileEdges, symbols: allSymbols, paths: files.map((f) => f.path) });
+      const rankMs = performance.now() - t;
+
+      // 7. write everything in one transaction
+      t = performance.now();
       const partialRun = { startedAt, version, rebuild, upToDate: false, counts, scanMs, started,
         filesFailed: failures.length, filesParsed, symbolCount: allSymbols.length, referenceCount: references.length };
       await store.writeSnapshot({
@@ -170,12 +201,13 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
         symbols: allSymbols,
         references,
         newExtractions,
-        run: makeRun({ ...partialRun, extractMs, resolveMs }),
+        rank,
+        run: makeRun({ ...partialRun, extractMs, resolveMs, rankMs }),
         keepSnapshots: options.keepSnapshots ?? 5,
       });
       const writeMs = performance.now() - t;
-      const run = makeRun({ ...partialRun, extractMs, resolveMs, writeMs });
-      return { repo, commit, dirty, dbPath, run, failures, recoveredFromCorruption: false };
+      const run = makeRun({ ...partialRun, extractMs, resolveMs, rankMs, writeMs });
+      return { repo, commit, dirty, dbPath, run, failures, recoveredFromCorruption: false, rankOnly: false };
     } finally {
       await store.close();
     }
@@ -212,6 +244,7 @@ function makeRun(p: {
   referenceCount: number;
   extractMs?: number;
   resolveMs?: number;
+  rankMs?: number;
   writeMs?: number;
 }): IndexRunStats {
   return {
@@ -227,6 +260,7 @@ function makeRun(p: {
     scanMs: p.scanMs,
     extractMs: p.extractMs ?? 0,
     resolveMs: p.resolveMs ?? 0,
+    rankMs: p.rankMs ?? 0,
     writeMs: p.writeMs ?? 0,
     totalMs: performance.now() - p.started,
   };
