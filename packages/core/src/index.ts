@@ -38,3 +38,81 @@ export type {
   SymbolFailure,
   SymbolKind,
 } from "./symbols/types.ts";
+
+// Phase 4 — refs: find references (calls, types, inheritance, imports…) and resolve them.
+export { extractReferences } from "./refs/extract.ts";
+export { resolveReferences } from "./refs/resolve.ts";
+export { extractRepoReferences } from "./refs/repo.ts";
+export type {
+  FileReferences,
+  ImportBinding,
+  ModuleInfo,
+  RawReference,
+  Receiver,
+  RefKind,
+  RepoReferences,
+  ResolutionStrategy,
+  ResolvedReference,
+  UnresolvedReason,
+} from "./refs/types.ts";
+
+// Phase 5 — index: persist files, symbols and resolved references in SQLite, incrementally.
+export { indexRepo, type IndexOptions, type IndexResult } from "./indexing/indexRepo.ts";
+export { openIndex, type OpenedIndex, type OpenIndexOptions } from "./indexing/openIndex.ts";
+export { EXTRACTOR_VERSION } from "./indexing/extraction.ts";
+export { defaultDbPath, repoRecordFor } from "./indexing/repoId.ts";
+export { codegraphHome } from "./home.ts";
+export { hasUncommittedChanges } from "./repo/resolveRepo.ts";
+export { IndexNotFoundError } from "./store/types.ts";
+export type {
+  GraphEdge,
+  IndexedFile,
+  IndexRunStats,
+  NameQuery,
+  RepoRecord,
+  SnapshotInfo,
+  SnapshotReader,
+  SymbolStore,
+} from "./store/types.ts";
+
+// Phase 6 — rank: PageRank over the reference graph (global, stored by the indexer; or personalized).
+export { rankGraph, sortByScore } from "./rank/pagerank.ts";
+export {
+  buildFileRankGraph,
+  buildSymbolRankGraph,
+  FILE_NODE_PREFIX,
+  KIND_CONFIDENCE,
+  pathOfNode,
+  RANK_VERSION,
+  STRATEGY_CONFIDENCE,
+} from "./rank/weights.ts";
+export { graphEdgesFromReferences } from "./rank/graphEdges.ts";
+export {
+  assertRankVersion,
+  computeGlobalRank,
+  DEFAULT_FOCUS_WEIGHT,
+  rankFromIndex,
+  resolveFocus,
+  totalScores,
+  type RankedEntry,
+  type RankFocus,
+  type RankQuery,
+  type RankReport,
+} from "./rank/rank.ts";
+export type { PageRankOptions, PageRankResult, RankEdge, RankGraph, RankGraphKind } from "./rank/types.ts";
+export type { RankScoreRow, RankScoresQuery, RankWrite } from "./store/types.ts";
+
+// Phase 7 — map: the most important files and signatures of a repo, within a token budget.
+export { buildRepoMap, DEFAULT_MAP_TOKENS } from "./map/repoMap.ts";
+export { approxTokens, CHARS_PER_TOKEN } from "./map/tokens.ts";
+export { isTestCodePath, MAP_FACTORS, mapCandidates, mapFactor, normalizeMapPath, type MapCandidate } from "./map/candidates.ts";
+export { ELISION, layoutMap, mapSignature } from "./map/render.ts";
+export type {
+  MapFile,
+  MapSymbol,
+  RepoMap,
+  RepoMapOptions,
+  RepoMapStats,
+  TestCodeMode,
+  TokenCounter,
+} from "./map/types.ts";
