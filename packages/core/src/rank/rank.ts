@@ -114,7 +114,7 @@ export type RankQuery = {
 export const DEFAULT_FOCUS_WEIGHT = 0.5;
 
 /** The stored ranking must have been computed with the current weights. */
-function assertRankVersion(reader: SnapshotReader): void {
+export function assertRankVersion(reader: SnapshotReader): void {
   const stored = reader.info.rankVersion;
   if (stored !== RANK_VERSION) {
     throw new Error(

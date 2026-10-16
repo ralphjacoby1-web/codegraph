@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@codegraph/core": "workspace:*",
-    "commander": "^12.1.0"
+    "commander": "^12.1.0",
+    "js-tiktoken": "^1.0.21"
   }
 }

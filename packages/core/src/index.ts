@@ -88,6 +88,7 @@ export {
 } from "./rank/weights.ts";
 export { graphEdgesFromReferences } from "./rank/graphEdges.ts";
 export {
+  assertRankVersion,
   computeGlobalRank,
   DEFAULT_FOCUS_WEIGHT,
   rankFromIndex,
@@ -99,4 +100,19 @@ export {
   type RankReport,
 } from "./rank/rank.ts";
 export type { PageRankOptions, PageRankResult, RankEdge, RankGraph, RankGraphKind } from "./rank/types.ts";
-export type { RankScoreRow, RankWrite } from "./store/types.ts";
+export type { RankScoreRow, RankScoresQuery, RankWrite } from "./store/types.ts";
+
+// Phase 7 — map: the most important files and signatures of a repo, within a token budget.
+export { buildRepoMap, DEFAULT_MAP_TOKENS } from "./map/repoMap.ts";
+export { approxTokens, CHARS_PER_TOKEN } from "./map/tokens.ts";
+export { isTestCodePath, MAP_FACTORS, mapCandidates, mapFactor, normalizeMapPath, type MapCandidate } from "./map/candidates.ts";
+export { ELISION, layoutMap, mapSignature } from "./map/render.ts";
+export type {
+  MapFile,
+  MapSymbol,
+  RepoMap,
+  RepoMapOptions,
+  RepoMapStats,
+  TestCodeMode,
+  TokenCounter,
+} from "./map/types.ts";

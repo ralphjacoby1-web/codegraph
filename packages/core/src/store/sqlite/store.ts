@@ -27,6 +27,7 @@ import {
   type IndexRunStats,
   type NameQuery,
   type RankScoreRow,
+  type RankScoresQuery,
   type RankWrite,
   type SnapshotInfo,
   type SnapshotReader,
@@ -385,6 +386,20 @@ class SqliteSnapshotReader implements SnapshotReader {
     return row ? rowToSymbol(row) : null;
   }
 
+  async symbolsById(ids: readonly string[]): Promise<Map<string, CodeSymbol>> {
+    const found = new Map<string, CodeSymbol>();
+    // In chunks: SQLite limits the number of "?" parameters in one statement.
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db.all(`SELECT * FROM symbols WHERE snapshot_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`, [this.id, ...chunk]);
+      for (const row of rows) {
+        const symbol = rowToSymbol(row);
+        found.set(symbol.id, symbol);
+      }
+    }
+    return found;
+  }
+
   async symbolsByName(name: string, query: NameQuery = {}): Promise<CodeSymbol[]> {
     const limit = query.limit ?? 100;
     // A prefix search is a range on the index: name >= 'pre' AND name < 'pre' + highest char.
@@ -445,11 +460,16 @@ class SqliteSnapshotReader implements SnapshotReader {
     return row ? rowToFile(row) : null;
   }
 
-  async rankScores(graph: RankGraphKind, options: { limit?: number } = {}): Promise<RankScoreRow[]> {
+  async rankScores(graph: RankGraphKind, options: RankScoresQuery = {}): Promise<RankScoreRow[]> {
+    // A prefix is a range on node_id (it uses the primary key): [prefix, prefix + highest char],
+    // for symbol ids and for file nodes ("file:<path>").
+    const prefix = options.pathPrefix;
+    const range = prefix === undefined ? "" : " AND ((node_id >= ? AND node_id < ?) OR (node_id >= ? AND node_id < ?))";
+    const rangeParams = prefix === undefined ? [] : [prefix, `${prefix}\u{10FFFF}`, `file:${prefix}`, `file:${prefix}\u{10FFFF}`];
     const rows = this.db.all(
-      `SELECT node_id, parent_id, score, total_score FROM rank_scores WHERE snapshot_id = ? AND graph = ?
-       ORDER BY score DESC, node_id LIMIT ?`,
-      [this.id, graph, options.limit ?? -1],
+      `SELECT node_id, parent_id, score, total_score FROM rank_scores WHERE snapshot_id = ? AND graph = ?${range}
+       ORDER BY score DESC, node_id LIMIT ? OFFSET ?`,
+      [this.id, graph, ...rangeParams, options.limit ?? -1, options.offset ?? 0],
     );
     return rows.map((r) => ({
       graph,

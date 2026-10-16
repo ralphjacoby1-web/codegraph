@@ -68,6 +68,9 @@ export type RankScoreRow = {
   totalScore: number;
 };
 
+/** Options of `SnapshotReader.rankScores`. */
+export type RankScoresQuery = { limit?: number; offset?: number; pathPrefix?: string };
+
 /** One weighted edge of a stored rank graph. */
 export type StoredRankEdge = RankEdge & { graph: RankGraphKind };
 
@@ -162,6 +165,8 @@ export interface SnapshotReader {
   readonly info: SnapshotInfo;
   files(): Promise<IndexedFile[]>;
   symbol(id: string): Promise<CodeSymbol | null>;
+  /** Many symbols in one go (id → symbol); ids that do not exist are simply absent. */
+  symbolsById(ids: readonly string[]): Promise<Map<string, CodeSymbol>>;
   /** By `name` or `qualifiedName`; exact match, or prefix match with `{ prefix: true }`. */
   symbolsByName(name: string, query?: NameQuery): Promise<CodeSymbol[]>;
   symbolsInFile(path: string): Promise<CodeSymbol[]>;
@@ -182,8 +187,13 @@ export interface SnapshotReader {
   // ---- ranking (phase 6) ----
   /** One file of the snapshot, or null. */
   file(path: string): Promise<IndexedFile | null>;
-  /** Stored global ranking, best first (ties by id). Without `limit`, every node of the graph. */
-  rankScores(graph: RankGraphKind, options?: { limit?: number }): Promise<RankScoreRow[]>;
+  /**
+   * Stored global ranking, best first (ties by id). Without `limit`, every node of the graph.
+   * - `offset`: skip that many rows (to read the ranking in pages);
+   * - `pathPrefix`: only nodes whose id starts with it, as a symbol id ("src/refs/a.ts#…") or as a
+   *   file node ("file:src/refs/a.ts"). A coarse filter: callers check the exact path rule.
+   */
+  rankScores(graph: RankGraphKind, options?: RankScoresQuery): Promise<RankScoreRow[]>;
   /** Stored weighted graph (for personalized PageRank). */
   rankEdges(graph: RankGraphKind): Promise<RankEdge[]>;
   /**
