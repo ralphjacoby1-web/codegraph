@@ -13,6 +13,7 @@
  */
 import type { Range } from "../parsing/types.ts";
 import type { ExtractionStatus, FileSymbols, SymbolFailure } from "../symbols/types.ts";
+import type { Workspace } from "./workspace.ts";
 
 /**
  * What kind of use a reference is:
@@ -172,4 +173,6 @@ export type RepoReferences = {
   modules: ModuleInfo[];
   references: ResolvedReference[];
   failures: SymbolFailure[];
+  /** Packages of the repo importable by name (JS/TS monorepos), used by the resolution. */
+  workspace: Workspace;
 };

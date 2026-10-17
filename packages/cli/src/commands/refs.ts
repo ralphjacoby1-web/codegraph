@@ -8,8 +8,11 @@
  */
 import { performance } from "node:perf_hooks";
 import {
+  displayId,
   extractRepoReferences,
+  listSymbolSource,
   resolveRepo,
+  resolveSymbolRef,
   type CodeSymbol,
   type RepoReferences,
   type ResolvedReference,
@@ -25,7 +28,7 @@ export function registerRefsCommand(program: Command): void {
     .description("Referencias resueltas: salientes de un archivo, entrantes de un símbolo, o resumen del repo")
     .argument("<repo>", "path local o URL del repo")
     .argument("[archivo]", "path del archivo, relativo al repo: muestra sus referencias salientes")
-    .option("--symbol <id>", "id o nombre calificado de un símbolo: muestra quién lo usa")
+    .option("--symbol <nombre>", "símbolo (nombre, Clase.metodo o path:Nombre): muestra quién lo usa")
     .option("--json", "salida JSON cruda")
     .action(async (repo: string, file: string | undefined, opts: RefsOptions) => {
       const resolved = await resolveRepo(repo);
@@ -36,7 +39,7 @@ export function registerRefsCommand(program: Command): void {
       const byId = new Map(symbols.map((s) => [s.id, s]));
 
       if (opts.symbol) {
-        const target = findSymbol(symbols, opts.symbol);
+        const target = await findSymbol(symbols, opts.symbol);
         const incoming = result.references.filter((r) => r.targetId === target.id);
         if (opts.json) console.log(JSON.stringify({ symbol: target, references: incoming }, null, 2));
         else console.log(formatIncoming(target, incoming, byId));
@@ -64,17 +67,18 @@ export function registerRefsCommand(program: Command): void {
 
 // ---- helpers ------------------------------------------------------------------------------------
 
-/** Finds a symbol by exact id, or by qualified name if it is unique. */
-function findSymbol(symbols: readonly CodeSymbol[], query: string): CodeSymbol {
-  const exact = symbols.find((s) => s.id === query);
-  if (exact) return exact;
-  const byName = symbols.filter((s) => s.qualifiedName === query);
-  const [only] = byName;
-  if (byName.length === 1 && only) return only;
-  if (byName.length > 1) {
-    throw new Error(`"${query}" es ambiguo, usá el id:\n${byName.map((s) => `  ${s.id}`).join("\n")}`);
+/**
+ * Finds a symbol the way the tools do (`resolveSymbolRef`): name, `Class.method`, `path:Name` or
+ * id. Ambiguous or unknown names fail with the candidates or similar names.
+ */
+async function findSymbol(symbols: readonly CodeSymbol[], query: string): Promise<CodeSymbol> {
+  const found = await resolveSymbolRef(listSymbolSource(symbols), query);
+  if (found.status === "found") return found.symbol;
+  if (found.status === "ambiguous") {
+    throw new Error(`"${query}" es ambiguo (${found.total} definiciones), usá una de estas:\n${found.candidates.map((s) => `  ${displayId(s)}`).join("\n")}`);
   }
-  throw new Error(`no hay ningún símbolo con id o nombre calificado "${query}"`);
+  const similar = found.suggestions.length > 0 ? `. ¿Quisiste decir…?\n${found.suggestions.map((s) => `  ${displayId(s)}`).join("\n")}` : "";
+  throw new Error(`no hay ningún símbolo "${query}"${similar}`);
 }
 
 function percent(n: number, total: number): string {
@@ -192,6 +196,9 @@ function formatSummary(result: RepoReferences, byId: ReadonlyMap<string, CodeSym
       `(0 referencias) · fallos ${result.failures.length}`,
     `Referencias: ${total} · a un símbolo del repo ${percent(refs.filter((r) => r.targetId).length, total)} · ` +
       `solo al archivo ${percent(refs.filter((r) => !r.targetId && r.targetPath).length, total)}`,
+    result.workspace.packages.length === 0
+      ? "Workspace: sin paquetes importables por nombre"
+      : `Workspace: ${result.workspace.packages.map((p) => `${p.name} → ${p.dir === "" ? "(raíz)" : p.dir}`).join(" · ")}`,
     "",
     "Por estrategia:",
   ];

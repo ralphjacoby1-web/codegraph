@@ -354,28 +354,47 @@ function packageName(spec: string): string {
 }
 
 /**
- * Relative specifiers are looked up in the repo, trying in order: the exact path, the TS file
- * behind a `.js` import, the path plus each extension, and `index.*` inside the directory.
- * Bare specifiers are packages (external). tsconfig aliases (`@/`, `~/`, `#`) are out of scope.
+ * The file of the repo a module path stands for (repo-relative, "" = repo root), or null. Tried in
+ * order: the exact path, the TS file behind a `.js` import, the path plus each extension, and
+ * `index.*` inside the directory.
+ */
+function probeModulePath(base: string, repo: RepoView): string | null {
+  const candidates = base === "" ? [] : [base];
+  const ext = path.posix.extname(base);
+  for (const tsExt of JS_TO_TS[ext] ?? []) candidates.push(base.slice(0, -ext.length) + tsExt);
+  if (base !== "") for (const e of EXTENSIONS) candidates.push(base + e);
+  for (const e of EXTENSIONS) candidates.push(base === "" ? `index${e}` : `${base}/index${e}`);
+  return candidates.find((c) => repo.hasFile(c)) ?? null;
+}
+
+/**
+ * - Relative specifiers are looked up in the repo (`probeModulePath`).
+ * - Bare specifiers that name a package of the repo's workspace (`@codegraph/core`,
+ *   `@codegraph/core/sub`) lead to its entry file, per its `exports` or `main` (see
+ *   `refs/workspace.ts`); if none of the entries exists, it is unresolved, not external: the
+ *   package IS part of the repo.
+ * - Other bare specifiers are packages (external). tsconfig aliases (`@/`, `~/`, `#`) are out of scope.
  */
 function resolveModuleJs(spec: string, fromPath: string, repo: RepoView): ModuleTarget {
   if (spec.startsWith(".")) {
     // "test/../" normalizes to "./": strip the trailing slash; "." is the repo root ("").
     const normalized = path.posix.normalize(path.posix.join(path.posix.dirname(fromPath), spec)).replace(/\/+$/, "");
     if (normalized.startsWith("..")) return { kind: "unresolved", reason: "module-not-found" };
-    const base = normalized === "." ? "" : normalized;
-    const candidates = base === "" ? [] : [base];
-    const ext = path.posix.extname(base);
-    for (const tsExt of JS_TO_TS[ext] ?? []) candidates.push(base.slice(0, -ext.length) + tsExt);
-    if (base !== "") for (const e of EXTENSIONS) candidates.push(base + e);
-    for (const e of EXTENSIONS) candidates.push(base === "" ? `index${e}` : `${base}/index${e}`);
-    const found = candidates.find((c) => repo.hasFile(c));
+    const found = probeModulePath(normalized === "." ? "" : normalized, repo);
     return found ? { kind: "module", path: found } : { kind: "unresolved", reason: "module-not-found" };
   }
   if (spec.startsWith("@/") || spec.startsWith("~/") || spec.startsWith("#")) {
     return { kind: "unresolved", reason: "alias" };
   }
   if (spec.startsWith("/")) return { kind: "unresolved", reason: "module-not-found" };
+  const entries = repo.workspaceEntries(spec);
+  if (entries !== null) {
+    for (const entry of entries) {
+      const found = probeModulePath(entry, repo);
+      if (found) return { kind: "module", path: found };
+    }
+    return { kind: "unresolved", reason: "module-not-found" };
+  }
   return { kind: "external", module: packageName(spec) };
 }
 

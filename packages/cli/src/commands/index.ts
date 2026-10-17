@@ -84,6 +84,13 @@ function formatResult(r: IndexResult): string {
     "",
     ...runLines(r.run),
   ];
+  if (r.resolverChanged) {
+    lines.push(
+      "",
+      `Las reglas de resolución cambiaron (resolver v${r.resolverChanged.from} → v${r.resolverChanged.to}): ` +
+        "se volvieron a resolver todas las referencias desde el caché, sin parsear lo que no cambió.",
+    );
+  }
   if (r.rankOnly) {
     lines.push("", "Los archivos no cambiaron: solo se recalculó el ranking (cambió RANK_VERSION).");
   }
@@ -119,7 +126,7 @@ async function printStats(repo: string, json: boolean): Promise<void> {
     const info = reader.info;
     const lines = [
       `Repo:     ${info.repoId}`,
-      `Commit:   ${commitLabel(info.commit, info.dirty)} · indexado ${info.indexedAt} · extractor v${info.extractorVersion}`,
+      `Commit:   ${commitLabel(info.commit, info.dirty)} · indexado ${info.indexedAt} · extractor v${info.extractorVersion} · resolver v${info.resolverVersion}`,
       `Base:     ${index.dbPath} · ${megabytes(index.dbPath)}`,
       "",
       `Archivos: ${n(info.fileCount)} (${[...byStatus].map(([s, c]) => `${s} ${n(c)}`).join(" · ")})`,

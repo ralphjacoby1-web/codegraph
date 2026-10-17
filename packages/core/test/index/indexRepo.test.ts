@@ -9,6 +9,7 @@ import {
   IndexNotFoundError,
   indexRepo,
   openIndex,
+  RESOLVER_VERSION,
   type CodeSymbol,
   type ResolvedReference,
 } from "../../src/index.ts";
@@ -184,6 +185,7 @@ describe("indexRepo", () => {
         commit: first.commit,
         dirty: false,
         extractorVersion: first.run.extractorVersion,
+        resolverVersion: RESOLVER_VERSION,
         files: [],
         symbols: [...symbols, symbols[0] as CodeSymbol],
         references,

@@ -12,6 +12,7 @@
 import type { CodeSymbol, FileSymbols, SymbolKind } from "../symbols/types.ts";
 import { refRulesFor } from "./rules/index.ts";
 import type { ModuleRules, ModuleTarget, RepoView } from "./rules/types.ts";
+import { EMPTY_WORKSPACE, workspaceEntries, type Workspace } from "./workspace.ts";
 import type {
   FileReferences,
   ImportBinding,
@@ -54,17 +55,34 @@ const MAX_DEPTH = 6;
 const MAX_CANDIDATES = 10;
 
 /**
+ * Version of the resolution rules. BUMP IT when a change here or in the module rules changes what
+ * references resolve to. The index stores it with each snapshot, and `indexRepo` re-resolves a
+ * snapshot whose files did not change but whose resolution is from another version (without it,
+ * the fast path would keep the old references until a `--rebuild`).
+ * History: "1" phase 4 · "2" workspace packages by name.
+ */
+export const RESOLVER_VERSION = "2";
+
+/** Inputs of the resolution that are not in the per-file extractions. */
+export type ResolveReferencesOptions = {
+  /** Packages of the repo importable by name (JS/TS monorepos). Default: none. */
+  workspace?: Workspace;
+};
+
+/**
  * Resolves the raw references of every file against the symbols of every file.
  *
  * @param symbols one `FileSymbols` per file (from `extractSymbols`)
  * @param files   one `FileReferences` per file (from `extractReferences`), including unsupported
  *                files: they matter as import targets (e.g. a JSON file)
+ * @param options what the extractions do not have (the workspace packages, read from package.json)
  */
 export function resolveReferences(
   symbols: readonly FileSymbols[],
   files: readonly FileReferences[],
+  options: ResolveReferencesOptions = {},
 ): ResolvedReference[] {
-  return new Resolver(symbols, files).run();
+  return new Resolver(symbols, files, options.workspace ?? EMPTY_WORKSPACE).run();
 }
 
 class Resolver {
@@ -88,7 +106,11 @@ class Resolver {
   private readonly externalSupers = new Map<string, string>();
   private readonly view: RepoView;
 
-  constructor(symbols: readonly FileSymbols[], files: readonly FileReferences[]) {
+  constructor(
+    symbols: readonly FileSymbols[],
+    files: readonly FileReferences[],
+    private readonly workspace: Workspace,
+  ) {
     for (const file of files) this.files.set(file.path, file);
     for (const file of symbols) {
       for (const s of file.symbols) {
@@ -113,6 +135,7 @@ class Resolver {
       hasDirectory: (p) => this.directories.has(p),
       packageFiles: (n) => this.packages.get(n),
       pythonModule: (n) => this.pythonModules.get(n),
+      workspaceEntries: (spec) => workspaceEntries(this.workspace, spec),
     };
   }
 

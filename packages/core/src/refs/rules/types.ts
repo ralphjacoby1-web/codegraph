@@ -96,6 +96,12 @@ export type RepoView = {
    * first. A file's module name comes from walking up its folders while they have an `__init__.py`.
    */
   pythonModule(name: string): readonly string[] | undefined;
+  /**
+   * JS/TS: if a bare specifier names a package of the repo's workspace ("@scope/pkg/sub"), the repo
+   * paths it may lead to, best first and before extension probing (see `refs/workspace.ts`);
+   * null if it does not name one (then it is external).
+   */
+  workspaceEntries(spec: string): readonly string[] | null;
 };
 
 /** The complete reference table for one language. */

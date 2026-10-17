@@ -6,17 +6,23 @@
  *  2. scan the files (with their content hashes);
  *  3. compare against the previous snapshot of this commit (or the latest of the repo) and classify
  *     every file as new / changed / unchanged / deleted;
- *  4. if this commit is already indexed and nothing changed → record the run and stop (fast path);
+ *  4. if this commit is already indexed, nothing changed and its references were resolved with the
+ *     current RESOLVER_VERSION → record the run and stop (fast path);
  *  5. for every file, reuse the cached extraction for (hash, language, extractor version), or parse
  *     it (cache miss) — a failing file is recorded and does not stop the run;
  *  6. resolve the references of the WHOLE repo again, from the extractions (pure, in memory, no
- *     parsing). Resolution is global: changing file A can change the resolved references of a file B
- *     that imports A, so resolving only the changed files would leave B stale;
+ *     parsing), plus the workspace packages read from the package.json files. Resolution is global:
+ *     changing file A can change the resolved references of a file B that imports A, so resolving
+ *     only the changed files would leave B stale;
  *  6b. compute the global ranking (phase 6): weighted graphs + PageRank, from the resolved references;
  *  7. write the new snapshot in one transaction (all or nothing).
  *
- * Special case: if nothing changed but the ranking was computed with another RANK_VERSION (the
- * weights changed), only the ranking is recomputed from the stored graph — no parsing, no resolving.
+ * Special cases when no file changed:
+ * - the references were resolved with another RESOLVER_VERSION (the resolution rules changed): the
+ *   normal path runs, but every extraction comes from the cache (nothing is parsed) — steps 6-7
+ *   re-resolve, re-rank and rewrite the snapshot (`resolverChanged` says so);
+ * - only the ranking was computed with another RANK_VERSION (the weights changed): only the ranking
+ *   is recomputed from the stored graph — no parsing, no resolving.
  */
 import { performance } from "node:perf_hooks";
 import { scanRepo } from "../files/listFiles.ts";
@@ -25,8 +31,9 @@ import { extractReferences } from "../refs/extract.ts";
 import { graphEdgesFromReferences } from "../rank/graphEdges.ts";
 import { computeGlobalRank } from "../rank/rank.ts";
 import { RANK_VERSION } from "../rank/weights.ts";
-import { resolveReferences } from "../refs/resolve.ts";
+import { RESOLVER_VERSION, resolveReferences } from "../refs/resolve.ts";
 import type { FileReferences } from "../refs/types.ts";
+import { readWorkspace } from "../refs/workspace.ts";
 import { hasUncommittedChanges, resolveRepo } from "../repo/resolveRepo.ts";
 import { isCorruptionError, removeDatabaseFiles } from "../store/sqlite/driver.ts";
 import { openSqliteStore } from "../store/sqlite/store.ts";
@@ -70,6 +77,11 @@ export type IndexResult = {
   recoveredFromCorruption: boolean;
   /** True if only the ranking was recomputed (files unchanged, RANK_VERSION changed). */
   rankOnly: boolean;
+  /**
+   * Set when the base snapshot's references had been resolved with another RESOLVER_VERSION, so
+   * this run resolved them again (even if no file changed).
+   */
+  resolverChanged: { from: string; to: string } | null;
 };
 
 /** Indexes (or re-indexes, incrementally) a repo given as a local path or a git URL. */
@@ -109,16 +121,20 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       }
       for (const path of base?.files.keys() ?? []) if (!current.has(path)) counts.filesDeleted++;
 
-      // 4. fast path: this commit is indexed with these exact files and rules
+      // 4. fast path: this commit is indexed with these exact files, extraction and resolution rules
+      const resolverChanged = base !== null && base.resolverVersion !== RESOLVER_VERSION
+        ? { from: base.resolverVersion, to: RESOLVER_VERSION }
+        : null;
       const filesUpToDate =
-        base !== null && base.commit === commit && base.extractorVersion === version && !rebuild &&
+        base !== null && base.commit === commit && base.extractorVersion === version && !rebuild && resolverChanged === null &&
         counts.filesNew === 0 && counts.filesChanged === 0 && counts.filesDeleted === 0;
+      const done = { failures: [], recoveredFromCorruption: false, resolverChanged };
       if (filesUpToDate && base.rankVersion === RANK_VERSION) {
         const info = (await store.openSnapshot(repo.repoId, commit)).info;
         const run = makeRun({ startedAt, version, rebuild, upToDate: true, counts, scanMs, started,
           filesFailed: 0, filesParsed: 0, symbolCount: info.symbolCount, referenceCount: info.referenceCount });
         await store.recordRun(repo.repoId, commit, run);
-        return { repo, commit, dirty, dbPath, run, failures: [], recoveredFromCorruption: false, rankOnly: false };
+        return { repo, commit, dirty, dbPath, run, ...done, rankOnly: false };
       }
       if (filesUpToDate) {
         // 4b. only the ranking is stale: recompute it from what the index already has.
@@ -134,7 +150,7 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
         t = performance.now();
         await store.replaceRank(repo.repoId, commit, rank, makeRun(rankRun));
         const run = makeRun({ ...rankRun, writeMs: performance.now() - t });
-        return { repo, commit, dirty, dbPath, run, failures: [], recoveredFromCorruption: false, rankOnly: true };
+        return { repo, commit, dirty, dbPath, run, ...done, rankOnly: true };
       }
 
       // 5. extraction: cache hit by (hash, language, version), or parse
@@ -176,9 +192,10 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       }
       const extractMs = performance.now() - t;
 
-      // 6. resolve the whole repo from the extractions (no parsing)
+      // 6. resolve the whole repo from the extractions (no parsing) and the workspace packages
       t = performance.now();
-      const references = resolveReferences(symbols, fileRefs);
+      const workspace = await readWorkspace(resolved.path, entries.map((e) => e.path));
+      const references = resolveReferences(symbols, fileRefs, { workspace });
       const resolveMs = performance.now() - t;
 
       // 6b. global ranking from the resolved references
@@ -197,6 +214,7 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
         commit,
         dirty,
         extractorVersion: version,
+        resolverVersion: RESOLVER_VERSION,
         files,
         symbols: allSymbols,
         references,
@@ -207,7 +225,7 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       });
       const writeMs = performance.now() - t;
       const run = makeRun({ ...partialRun, extractMs, resolveMs, rankMs, writeMs });
-      return { repo, commit, dirty, dbPath, run, failures, recoveredFromCorruption: false, rankOnly: false };
+      return { repo, commit, dirty, dbPath, run, ...done, failures, rankOnly: false };
     } finally {
       await store.close();
     }

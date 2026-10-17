@@ -41,8 +41,18 @@ export type {
 
 // Phase 4 — refs: find references (calls, types, inheritance, imports…) and resolve them.
 export { extractReferences } from "./refs/extract.ts";
-export { resolveReferences } from "./refs/resolve.ts";
+export { RESOLVER_VERSION, resolveReferences, type ResolveReferencesOptions } from "./refs/resolve.ts";
 export { extractRepoReferences } from "./refs/repo.ts";
+export {
+  EMPTY_WORKSPACE,
+  parsePnpmWorkspace,
+  readWorkspace,
+  workspaceEntries,
+  workspaceFromManifests,
+  workspacePackageOf,
+  type Workspace,
+  type WorkspacePackage,
+} from "./refs/workspace.ts";
 export type {
   FileReferences,
   ImportBinding,
@@ -116,3 +126,30 @@ export type {
   TestCodeMode,
   TokenCounter,
 } from "./map/types.ts";
+
+// Phase 8 — tools: what an LLM calls to explore an indexed repo, `(ctx, args) → text`, with the `code_` prefix.
+export { createToolContext, type ToolContextOptions } from "./tools/context.ts";
+export { getTool, jsonSchemaOf, runTool, toolDefinitions, TOOLS, type ToolDefinition } from "./tools/registry.ts";
+export {
+  DEFAULT_TOOL_LIMITS,
+  defineTool,
+  ToolError,
+  type Tool,
+  type ToolContext,
+  type ToolLimits,
+  type ToolOutput,
+  type ToolResult,
+} from "./tools/types.ts";
+export { isSensitivePath, normalizeToolPath } from "./tools/repoFiles.ts";
+export {
+  displayId,
+  listSymbolSource,
+  parseSymbolRef,
+  resolveSymbolRef,
+  similarNames,
+  type SymbolRefResult,
+  type SymbolSource,
+} from "./symbols/symbolRef.ts";
+export { readerSymbolSource } from "./store/symbolSource.ts";
+export type { SymbolSearch, SymbolSearchResult } from "./store/types.ts";
+export { RankVersionError } from "./rank/rank.ts";

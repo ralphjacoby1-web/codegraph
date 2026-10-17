@@ -53,8 +53,7 @@ export function docLine(doc: string, depth: number): string {
  * because their value IS the type (`type Range = { start: Position; end: Position }`).
  */
 export function mapSignature(symbol: CodeSymbol): string {
-  // Parameter lists written one per line come collapsed as "( a, b, )": tidy them to "(a, b)".
-  const signature = symbol.signature.replace(/\(\s+/g, "(").replace(/,?\s+\)/g, ")");
+  const signature = tidySignature(symbol.signature);
   const maxValue = symbol.kind === "type" ? MAX_TYPE_VALUE : ["constant", "variable", "field"].includes(symbol.kind) ? MAX_VALUE : null;
   const eq = signature.indexOf(" = ");
   if (maxValue !== null && eq !== -1) {
@@ -62,6 +61,11 @@ export function mapSignature(symbol: CodeSymbol): string {
     return truncate(`${signature.slice(0, eq + 3)}${truncate(value, maxValue)}`, MAX_SIGNATURE);
   }
   return truncate(signature, MAX_SIGNATURE);
+}
+
+/** Parameter lists written one per line come collapsed as "( a, b, )": tidied to "(a, b)". */
+export function tidySignature(signature: string): string {
+  return signature.replace(/\(\s+/g, "(").replace(/,?\s+\)/g, ")");
 }
 
 function truncate(text: string, max: number): string {

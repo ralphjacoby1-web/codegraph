@@ -11,6 +11,8 @@ import type { GraphEdge, RankScoreRow, RankWrite, SnapshotReader, StoredRankEdge
 import { rankGraph, sortByScore } from "./pagerank.ts";
 import type { PageRankOptions, RankGraphKind } from "./types.ts";
 import { buildFileRankGraph, buildSymbolRankGraph, FILE_NODE_PREFIX, pathOfNode, RANK_VERSION, type RankSymbol } from "./weights.ts";
+import { readerSymbolSource } from "../store/symbolSource.ts";
+import { displayId, resolveSymbolRef } from "../symbols/symbolRef.ts";
 
 // ---- while indexing -------------------------------------------------------------------------------
 
@@ -113,15 +115,24 @@ export type RankQuery = {
 
 export const DEFAULT_FOCUS_WEIGHT = 0.5;
 
+/** The stored ranking was computed with other weights (or is missing): `codegraph index` fixes it. */
+export class RankVersionError extends Error {
+  constructor(
+    readonly stored: string | null,
+    readonly expected: string,
+  ) {
+    super(
+      `El ranking guardado en el índice es ${stored === null ? "inexistente" : `de la versión ${stored}`} (hace falta ${expected}). ` +
+        "Corré: codegraph index <repo> (recalcula solo el ranking, sin reparsear)",
+    );
+    this.name = "RankVersionError";
+  }
+}
+
 /** The stored ranking must have been computed with the current weights. */
 export function assertRankVersion(reader: SnapshotReader): void {
   const stored = reader.info.rankVersion;
-  if (stored !== RANK_VERSION) {
-    throw new Error(
-      `El ranking guardado en el índice es ${stored === null ? "inexistente" : `de la versión ${stored}`} (hace falta ${RANK_VERSION}). ` +
-        "Corré: codegraph index <repo> (recalcula solo el ranking, sin reparsear)",
-    );
-  }
+  if (stored !== RANK_VERSION) throw new RankVersionError(stored, RANK_VERSION);
 }
 
 function nodeKindOf(graph: RankGraphKind, id: string): "symbol" | "file" {
@@ -212,21 +223,19 @@ function nodesOfFocus(focus: RankFocus, graph: RankGraphKind, nodes: readonly st
 }
 
 /**
- * Interprets a user's `--focus` argument: a file path of the snapshot, a symbol id, or a symbol's
- * qualified name (or plain name) if it is unique.
+ * Interprets a user's `--focus` argument: a file path of the snapshot, or a symbol as accepted by
+ * `resolveSymbolRef` (name, `Class.method`, `path:Name`, id). Ambiguous or unknown symbols throw
+ * an error that lists the candidates or similar names.
  */
 export async function resolveFocus(reader: SnapshotReader, arg: string): Promise<RankFocus> {
   const asPath = arg.replace(/\\/g, "/").replace(/^\.\//, "");
   if (await reader.file(asPath)) return { kind: "file", id: asPath };
-  const byId = await reader.symbol(arg);
-  if (byId) return { kind: "symbol", id: byId.id };
-  const candidates = await reader.symbolsByName(arg, { limit: 50 });
-  const qualified = candidates.filter((s) => s.qualifiedName === arg);
-  const matches = qualified.length > 0 ? qualified : candidates.filter((s) => s.name === arg);
-  const [only] = matches;
-  if (matches.length === 1 && only) return { kind: "symbol", id: only.id };
-  if (matches.length > 1) {
-    throw new Error(`"${arg}" es ambiguo, usá el id:\n${matches.slice(0, 10).map((s) => `  ${s.id}`).join("\n")}`);
+  const found = await resolveSymbolRef(readerSymbolSource(reader), arg);
+  if (found.status === "found") return { kind: "symbol", id: found.symbol.id };
+  if (found.status === "ambiguous") {
+    const list = found.candidates.map((s) => `  ${displayId(s)}`).join("\n");
+    throw new Error(`"${arg}" es ambiguo (${found.total} definiciones), usá una de estas:\n${list}`);
   }
-  throw new Error(`"${arg}" no es un archivo ni un símbolo del índice`);
+  const similar = found.suggestions.length > 0 ? `. ¿Quisiste decir…?\n${found.suggestions.map((s) => `  ${displayId(s)}`).join("\n")}` : "";
+  throw new Error(`"${arg}" no es un archivo ni un símbolo del índice${similar}`);
 }

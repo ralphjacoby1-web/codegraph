@@ -16,7 +16,7 @@
  */
 import type { RankEdge, RankGraphKind } from "../rank/types.ts";
 import type { RefKind, ResolutionStrategy, ResolvedReference } from "../refs/types.ts";
-import type { CodeSymbol, ExtractionStatus } from "../symbols/types.ts";
+import type { CodeSymbol, ExtractionStatus, SymbolKind } from "../symbols/types.ts";
 
 /** One file of a snapshot. */
 export type IndexedFile = {
@@ -98,6 +98,8 @@ export type SnapshotState = {
   extractorVersion: string;
   /** RANK_VERSION of the stored ranking, or null if there is none. */
   rankVersion: string | null;
+  /** RESOLVER_VERSION the references were resolved with (re-resolved by `indexRepo` when it changes). */
+  resolverVersion: string;
   /** path → content hash and language. */
   files: Map<string, { hash: string; language: string | null }>;
 };
@@ -114,6 +116,8 @@ export type SnapshotWrite = {
   /** True if the working tree had uncommitted changes when indexed. */
   dirty: boolean;
   extractorVersion: string;
+  /** RESOLVER_VERSION the references were resolved with. */
+  resolverVersion: string;
   files: IndexedFile[];
   symbols: CodeSymbol[];
   references: ResolvedReference[];
@@ -135,6 +139,8 @@ export type SnapshotInfo = {
   extractorVersion: string;
   /** RANK_VERSION of the stored ranking, or null if there is none. */
   rankVersion: string | null;
+  /** RESOLVER_VERSION the references were resolved with. */
+  resolverVersion: string;
   indexedAt: string;
   fileCount: number;
   symbolCount: number;
@@ -160,6 +166,28 @@ export type GraphEdge = {
 /** Options for name searches. */
 export type NameQuery = { prefix?: boolean; limit?: number };
 
+/**
+ * A definition search (phase 8 tools). `text` is compared with both the name and the qualified
+ * name ("Resolver.moduleTarget"); an empty `text` matches everything (to list a file or directory).
+ */
+export type SymbolSearch = {
+  text: string;
+  match: "exact" | "prefix" | "substring";
+  caseSensitive: boolean;
+  kinds?: readonly SymbolKind[];
+  /** Only symbols in this file or under this directory (exact rule: `p` or `p/…`). */
+  path?: string;
+  limit: number;
+  offset: number;
+};
+
+/**
+ * Result of `searchSymbols`. Order: with `text`, exact matches first, then prefix, then substring,
+ * and inside each group by global importance (PageRank), then path and position; without `text`,
+ * source order (path, position). `total` counts every match, for pagination.
+ */
+export type SymbolSearchResult = { symbols: CodeSymbol[]; total: number };
+
 /** Read access to ONE snapshot. Never indexes anything. */
 export interface SnapshotReader {
   readonly info: SnapshotInfo;
@@ -170,6 +198,10 @@ export interface SnapshotReader {
   /** By `name` or `qualifiedName`; exact match, or prefix match with `{ prefix: true }`. */
   symbolsByName(name: string, query?: NameQuery): Promise<CodeSymbol[]>;
   symbolsInFile(path: string): Promise<CodeSymbol[]>;
+  /** Search by name (exact / prefix / substring, with or without case), kinds and path (see `SymbolSearch`). */
+  searchSymbols(search: SymbolSearch): Promise<SymbolSearchResult>;
+  /** Every distinct symbol name of the snapshot (to suggest names that look alike). */
+  symbolNames(): Promise<string[]>;
   /** Every symbol of the snapshot (for whole-repo views and verification). */
   allSymbols(): Promise<CodeSymbol[]>;
   /** Incoming references: who uses this symbol. */

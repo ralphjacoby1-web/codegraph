@@ -17,7 +17,7 @@
  */
 
 /** Bump when the tables change; older databases are dropped and recreated. */
-export const SCHEMA_VERSION = "4";
+export const SCHEMA_VERSION = "5";
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
   dirty             INTEGER NOT NULL,
   extractor_version TEXT NOT NULL,
   rank_version      TEXT,            -- RANK_VERSION of the stored ranking (phase 6)
+  resolver_version  TEXT NOT NULL,   -- RESOLVER_VERSION the references were resolved with (phase 4)
   indexed_at        TEXT NOT NULL,
   UNIQUE (repo_id, commit_sha)
 );

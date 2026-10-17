@@ -13,6 +13,7 @@ import { registerMapCommand } from "./commands/map.ts";
 import { registerRankCommand } from "./commands/rank.ts";
 import { registerRefsCommand } from "./commands/refs.ts";
 import { registerSymbolsCommand } from "./commands/symbols.ts";
+import { registerToolsCommands } from "./commands/tools.ts";
 
 const program = new Command()
   .name("codegraph")
@@ -26,6 +27,7 @@ registerRefsCommand(program);
 registerIndexCommand(program);
 registerRankCommand(program);
 registerMapCommand(program);
+registerToolsCommands(program);
 
 // parseAsync because the command actions are async; any error ends up here with a clean message.
 program.parseAsync().catch((err: unknown) => {

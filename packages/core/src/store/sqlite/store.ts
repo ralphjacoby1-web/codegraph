@@ -26,6 +26,8 @@ import {
   type IndexedFile,
   type IndexRunStats,
   type NameQuery,
+  type SymbolSearch,
+  type SymbolSearchResult,
   type RankScoreRow,
   type RankScoresQuery,
   type RankWrite,
@@ -135,6 +137,7 @@ export class SqliteSymbolStore implements SymbolStore {
       commit: String(row.commit_sha),
       extractorVersion: String(row.extractor_version),
       rankVersion: row.rank_version === null || row.rank_version === undefined ? null : String(row.rank_version),
+      resolverVersion: String(row.resolver_version),
       files,
     };
   }
@@ -218,8 +221,8 @@ export class SqliteSymbolStore implements SymbolStore {
       if (old) this.deleteSnapshot(Number(old.id));
 
       db.run(
-        "INSERT INTO snapshots (repo_id, commit_sha, dirty, extractor_version, indexed_at) VALUES (?, ?, ?, ?, ?)",
-        [w.repo.repoId, w.commit, w.dirty ? 1 : 0, w.extractorVersion, now],
+        "INSERT INTO snapshots (repo_id, commit_sha, dirty, extractor_version, resolver_version, indexed_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [w.repo.repoId, w.commit, w.dirty ? 1 : 0, w.extractorVersion, w.resolverVersion, now],
       );
       const snapshotId = Number(db.get("SELECT last_insert_rowid() AS id")?.id);
 
@@ -358,6 +361,7 @@ export class SqliteSymbolStore implements SymbolStore {
       dirty: row.dirty === 1,
       extractorVersion: String(row.extractor_version),
       rankVersion: row.rank_version === null || row.rank_version === undefined ? null : String(row.rank_version),
+      resolverVersion: String(row.resolver_version),
       indexedAt: String(row.indexed_at),
       fileCount: count("snapshot_files"),
       symbolCount: count("symbols"),
@@ -416,6 +420,51 @@ class SqliteSnapshotReader implements SnapshotReader {
 
   async symbolsInFile(path: string): Promise<CodeSymbol[]> {
     return this.db.all("SELECT * FROM symbols WHERE snapshot_id = ? AND path = ? ORDER BY start_index, rowid", [this.id, path]).map(rowToSymbol);
+  }
+
+  async searchSymbols(search: SymbolSearch): Promise<SymbolSearchResult> {
+    // Case-insensitive compares lower(column) with the lowered text. SQLite's lower() only folds
+    // ASCII, which covers identifiers in practice. instr() instead of LIKE: no wildcard escaping.
+    const text = search.caseSensitive ? search.text : search.text.toLowerCase();
+    const col = (c: string) => (search.caseSensitive ? `s.${c}` : `lower(s.${c})`);
+    const where = ["s.snapshot_id = ?"];
+    const params: SqlValue[] = [this.id];
+    let quality = "0";
+    const qualityParams: SqlValue[] = [];
+    if (text !== "") {
+      const test = (c: string) =>
+        search.match === "exact" ? `${col(c)} = ?` : search.match === "prefix" ? `instr(${col(c)}, ?) = 1` : `instr(${col(c)}, ?) > 0`;
+      where.push(`(${test("name")} OR ${test("qualified_name")})`);
+      params.push(text, text);
+      // 0 = exact, 1 = prefix, 2 = substring: the best kind of match goes first.
+      quality =
+        `CASE WHEN ${col("name")} = ? OR ${col("qualified_name")} = ? THEN 0 ` +
+        `WHEN instr(${col("name")}, ?) = 1 OR instr(${col("qualified_name")}, ?) = 1 THEN 1 ELSE 2 END`;
+      qualityParams.push(text, text, text, text);
+    }
+    if (search.kinds && search.kinds.length > 0) {
+      where.push(`s.kind IN (${search.kinds.map(() => "?").join(", ")})`);
+      params.push(...search.kinds);
+    }
+    if (search.path !== undefined && search.path !== "") {
+      // The file itself, or a range on path for everything under the directory.
+      where.push("(s.path = ? OR (s.path >= ? AND s.path < ?))");
+      params.push(search.path, `${search.path}/`, `${search.path}/\u{10FFFF}`);
+    }
+    const whereSql = where.join(" AND ");
+    const total = Number(this.db.get(`SELECT count(*) AS n FROM symbols s WHERE ${whereSql}`, params)?.n ?? 0);
+    const order = text === "" ? "s.path, s.start_index, s.rowid" : "quality, score DESC, s.path, s.start_index, s.rowid";
+    const rows = this.db.all(
+      `SELECT s.*, ${quality} AS quality, COALESCE(r.score, 0) AS score FROM symbols s
+       LEFT JOIN rank_scores r ON r.snapshot_id = s.snapshot_id AND r.graph = 'symbol' AND r.node_id = s.id
+       WHERE ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`,
+      [...qualityParams, ...params, search.limit, search.offset],
+    );
+    return { symbols: rows.map(rowToSymbol), total };
+  }
+
+  async symbolNames(): Promise<string[]> {
+    return this.db.all("SELECT DISTINCT name FROM symbols WHERE snapshot_id = ? ORDER BY name", [this.id]).map((r) => String(r.name));
   }
 
   async allSymbols(): Promise<CodeSymbol[]> {
