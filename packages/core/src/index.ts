@@ -140,7 +140,7 @@ export {
   type ToolOutput,
   type ToolResult,
 } from "./tools/types.ts";
-export { isSensitivePath, normalizeToolPath } from "./tools/repoFiles.ts";
+export { isSensitivePath, normalizeToolPath, readIndexedFile, type FileContent } from "./tools/repoFiles.ts";
 export {
   displayId,
   listSymbolSource,

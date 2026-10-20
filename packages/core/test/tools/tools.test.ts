@@ -116,7 +116,8 @@ describe("cada tool en su caso normal", () => {
     const r = await call("code_get_symbol", { symbol: "helper" });
     expect(r.text).toBe(
       [
-        "src/core.ts:helper — function, lines 2-4, exported",
+        // The location is printed ready to cite (`path:start-end`), next to the identifier tools take.
+        "src/core.ts:helper — function at src/core.ts:2-4, exported",
         "Doc: Adds one to a number.",
         "2│export function helper(x: number): number {",
         "3│  return x + 1;",
@@ -133,22 +134,22 @@ describe("cada tool en su caso normal", () => {
     expect(member.text).toContain("In: src/core.ts:Thing (class)");
   });
 
-  it("code_references: entrantes agrupadas por archivo y definición, con la línea de código; salientes con el destino", async () => {
+  it("code_references: entrantes agrupadas por definición, cada una con su path:línea y la línea de código; salientes con el destino", async () => {
     const r = await call("code_references", { symbol: "helper" });
     expect(r.text.split("\n")[0]).toBe("src/core.ts:helper — 3 uses in 3 files (+2 imports, not listed):");
-    expect(r.text).toContain("src/a.ts\n  in format:\n    L3  call  return String(helper(n));");
-    expect(r.text).toContain("src/core.ts\n  in Thing.run:\n    L9  call  return helper(1);");
+    expect(r.text).toContain("  in format:\n    src/a.ts:3  call  return String(helper(n));");
+    expect(r.text).toContain("  in Thing.run:\n    src/core.ts:9  call  return helper(1);");
     const detailed = await call("code_references", { symbol: "helper", response_format: "detailed" });
-    expect(detailed.text).toContain('L1  import  import { helper } from "./core";');
+    expect(detailed.text).toContain('src/a.ts:1  import  import { helper } from "./core";');
     const out = await call("code_references", { symbol: "src/b.ts:format", direction: "outgoing" });
-    expect(out.text).toContain("L3  call  return s + helper(2);  → src/core.ts:helper");
+    expect(out.text).toContain("src/b.ts:3  call  return s + helper(2);  → src/core.ts:helper");
     const filtered = await call("code_references", { symbol: "helper", path: "src/a.ts" });
     expect(filtered.text.split("\n")[0]).toBe("src/core.ts:helper — 1 uses in 1 files under src/a.ts (+1 imports, not listed):");
   });
 
   it("code_read_file: un rango con números de línea; un directorio se lista (los secretos marcados)", async () => {
     const r = await call("code_read_file", { path: "src/core.ts", start_line: 7, end_line: 9 });
-    expect(r.text).toBe("src/core.ts — lines 7-9 of 14:\n7│export class Thing {\n8│  run(): number {\n9│    return helper(1);");
+    expect(r.text).toBe("src/core.ts:7-9 (the file has 14 lines):\n7│export class Thing {\n8│  run(): number {\n9│    return helper(1);");
     const dir = await call("code_read_file", { path: "src" });
     expect(dir.text).toContain("  core.ts  (");
     const root = await call("code_read_file", { path: "" });
@@ -160,11 +161,13 @@ describe("cada tool en su caso normal", () => {
   it("code_grep: literal y regex, con la definición que contiene cada línea y contexto", async () => {
     const r = await call("code_grep", { pattern: "helper(", path: "src" });
     expect(r.text.split("\n")[0]).toBe('4 matches in 3 files for "helper(" under src:');
-    expect(r.text).toContain("src/a.ts\n  L3 [format]: return String(helper(n));");
+    // Each match starts with its location, ready to cite; files are separated by a blank line.
+    expect(r.text).toContain("src/a.ts:3 [format]: return String(helper(n));");
+    expect(r.text).toMatch(/\n\nsrc\/b\.ts:3 \[format\]: /);
     const re = await call("code_grep", { pattern: String.raw`fn\d+7\(`, regex: true, limit: 3 });
-    expect(re.text).toContain("L8 [fn007]: export function fn007(): number { return 7; }");
+    expect(re.text).toContain("src/big.ts:8 [fn007]: export function fn007(): number { return 7; }");
     const ctxLines = await call("code_grep", { pattern: "TODO", context_lines: 1 });
-    expect(ctxLines.text).toContain("notes.md\n  L1- # Notes\n  L2: TODO: remove the legacy path\n  L3- aaaa");
+    expect(ctxLines.text).toContain("notes.md-1- # Notes\nnotes.md:2: TODO: remove the legacy path\nnotes.md-3- aaaa");
     expect(ctxLines.text).toContain("1 sensitive file(s) skipped");
     const none = await call("code_grep", { pattern: "no such text anywhere" });
     expect(none).toMatchObject({ isError: false });
@@ -180,14 +183,14 @@ describe("nombres de símbolos", () => {
     expect(r.text).toContain("src/a.ts:format  function  L2");
     expect(r.text).toContain("src/b.ts:format  function  L2");
     const chosen = await call("code_get_symbol", { symbol: "a.ts:format" });
-    expect(chosen.text.split("\n")[0]).toBe("src/a.ts:format — function, lines 2-4, exported");
+    expect(chosen.text.split("\n")[0]).toBe("src/a.ts:format — function at src/a.ts:2-4, exported");
   });
 
   it("un nombre inexistente sugiere parecidos; sin mayúsculas también se encuentra", async () => {
     const r = await call("code_get_symbol", { symbol: "helpr" });
     expect(r.isError).toBe(false);
     expect(r.text).toContain('No definition named "helpr" in the index.\nSimilar names:\n  src/core.ts:helper');
-    expect((await call("code_get_symbol", { symbol: "HELPER" })).text.split("\n")[0]).toBe("src/core.ts:helper — function, lines 2-4, exported");
+    expect((await call("code_get_symbol", { symbol: "HELPER" })).text.split("\n")[0]).toBe("src/core.ts:helper — function at src/core.ts:2-4, exported");
     const wrongPath = await call("code_references", { symbol: "src/a.ts:helper" });
     expect(wrongPath.text).toContain('No definition "src/a.ts:helper" with that path or kind. Definitions with that name:\n  src/core.ts:helper');
   });
@@ -246,8 +249,8 @@ describe("límites y paginación", () => {
     expect(r.text.split("\n")[0]).toBe('Matches 1-10 for "return" under src/big.ts (there are more):');
     expect(r.text).toContain("Next page: offset=10.");
     const next = await call("code_grep", { pattern: "return", path: "src/big.ts", limit: 10, offset: 10 });
-    expect(next.text).toContain("L11 [fn010]:");
-    expect(next.text).not.toContain("L10 [fn009]:");
+    expect(next.text).toContain("src/big.ts:11 [fn010]:");
+    expect(next.text).not.toContain("src/big.ts:10 [fn009]:");
   });
 });
 
@@ -331,7 +334,10 @@ describe("archivos modificados después de indexar", () => {
       expect(r.text).toContain("src/core.ts changed since the repository was indexed: line numbers from the index may be off");
       expect(r.text).toContain(`pnpm codegraph index ${repoDir}`);
       const grep = await call("code_grep", { pattern: "helper(1)" });
-      expect(grep.text).toContain("src/core.ts (changed since indexed)");
+      // Matches carry their own `path:line` (no file header line): the warning goes in the closing note.
+      expect(grep.text).toContain("[Note: src/core.ts changed since the repository was indexed");
+      const refs = await call("code_references", { symbol: "helper" });
+      expect(refs.text).toContain("[Note: src/core.ts changed since the repository was indexed");
       const read = await call("code_read_file", { path: "src/core.ts", start_line: 1, end_line: 2 });
       expect(read.text).toContain("changed since the repository was indexed");
     } finally {

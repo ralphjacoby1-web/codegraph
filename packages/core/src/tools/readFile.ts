@@ -3,7 +3,7 @@
  */
 import { z } from "zod";
 import type { IndexedFile } from "../store/types.ts";
-import { numbered, TextBudget } from "./format.ts";
+import { location, numbered, TextBudget } from "./format.ts";
 import { isSensitivePath, normalizeToolPath, readIndexedFile, requireIndexedPath, staleNote } from "./repoFiles.ts";
 import { defineTool, ToolError } from "./types.ts";
 
@@ -21,11 +21,12 @@ const schema = z
 export const readFileTool = defineTool({
   name: "code_read_file",
   description:
-    "Read lines of a file of the repository, with line numbers (`<line>│<code>`). Use it to see the code around a line " +
-    "another tool pointed to, or code that is not inside a definition (imports, top-level setup, config and docs " +
-    "files). To read one function or class prefer code_get_symbol, which finds its exact lines. Long files come in " +
-    "parts: the response says which `start_line` to continue from. Given a directory (or \"\" for the root), it lists " +
-    "the indexed files and subdirectories in it.",
+    "Read lines of a file of the repository, with line numbers (`<line>│<code>`); the first line gives the range " +
+    "as `path:start-end`. Use it to see the code around a line another tool pointed to, or code that is not inside a " +
+    "definition (imports, top-level setup, config and docs files). To read one function or class use code_get_symbol, " +
+    "which finds its exact lines, instead of reading the file around it. Ask for the lines you need (a few dozen), not " +
+    "the whole file: long files come in parts, and the response says which `start_line` to continue from. Given a " +
+    "directory (or \"\" for the root), it lists the indexed files and subdirectories in it.",
   schema,
   examples: [{ path: "packages/core/src/map/tokens.ts", start_line: 14, end_line: 19 }, { path: "packages/core/src/map" }],
   async handler(ctx, args) {
@@ -56,7 +57,7 @@ export const readFileTool = defineTool({
     const notes: string[] = [];
     if (last < end) notes.push(`[Showing lines ${start}-${last} of ${total} (size limit). Continue with start_line ${last + 1}.]`);
     if (content.stale) notes.push(staleNote([path], ctx.repo));
-    return { text: `${path} — lines ${start}-${last} of ${total}:\n${body.text(notes)}`, truncated: last < end };
+    return { text: `${location(path, start, last)} (the file has ${total} lines):\n${body.text(notes)}`, truncated: last < end };
   },
 });
 

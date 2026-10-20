@@ -14,7 +14,10 @@ export async function refsOfRepo(files: Record<string, string>): Promise<Repo> {
     }
     return new Repo(await extractRepoReferences(root));
   } finally {
-    await fs.rm(root, { recursive: true, force: true });
+    // On Windows, deleting files just written can fail for a moment (EBUSY/EPERM while an antivirus
+    // scans them). Retry, and never let the cleanup of a temp dir fail the tests that used it:
+    // this ran inside beforeAll, where a throw skips every test of the file.
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
   }
 }
 

@@ -19,7 +19,7 @@ import { RE2JS } from "re2js";
 import { z } from "zod";
 import type { IndexedFile } from "../store/types.ts";
 import type { CodeSymbol } from "../symbols/types.ts";
-import { clip, lastLine, TextBudget } from "./format.ts";
+import { clip, lastLine, location, TextBudget } from "./format.ts";
 import { isSensitivePath, normalizeToolPath, requireIndexedPath, staleNote } from "./repoFiles.ts";
 import { defineTool, ToolError } from "./types.ts";
 
@@ -47,7 +47,8 @@ export const grepTool = defineTool({
     "Search the text of the repository's files for a string (literal by default) or a regular expression " +
     "(`regex: true`, RE2 syntax). Use it for what is not a definition name: string literals, error messages, comments, " +
     "config keys, file contents other than code, or names that code_references could not resolve. Each match shows " +
-    "`L<line> [definition it is inside]: <line of code>`, grouped by file, so you can jump to code_get_symbol. To find " +
+    "`path:line [definition it is inside]: <line of code>` (cite the location as is, or jump to the definition with " +
+    "code_get_symbol); context lines show `path-line-`. To find " +
     "where a function or class is defined use code_find_symbol; to see its callers use code_references (more precise " +
     "than matching its name). On a big repository, narrow with `path`.",
   schema,
@@ -113,7 +114,7 @@ export const grepTool = defineTool({
       throw new ToolError(`\`offset\` ${args.offset} is past the end: there are ${matches.length} matches.`, 'Use a smaller offset, e.g. "offset": 0.');
     }
 
-    // Render the page: grouped by file, each match with the definition it is inside.
+    // Render the page: file by file, each match with its `path:line` and the definition it is inside.
     const page = matches.slice(args.offset, args.offset + args.limit);
     const reader = index.reader;
     const body = new TextBudget(ctx.countTokens, ctx.limits.maxResponseTokens);
@@ -129,10 +130,10 @@ export const grepTool = defineTool({
       const text = texts.get(filePath) as { file: IndexedFile; bytes: Buffer; lines: string[] };
       const isStale = createHash("sha256").update(text.bytes).digest("hex") !== text.file.hash;
       const symbols = await reader.symbolsInFile(filePath);
-      const header = `${filePath}${isStale ? " (changed since indexed)" : ""}`;
       let first = true;
-      for (const block of matchBlocks(group, text.lines, symbols, args.context_lines)) {
-        if (!body.tryAdd(first ? [header, ...block.lines] : block.lines)) {
+      for (const block of matchBlocks(filePath, group, text.lines, symbols, args.context_lines)) {
+        // A blank line between files keeps the groups readable without a header line.
+        if (!body.tryAdd(first && shown > 0 ? ["", ...block.lines] : block.lines)) {
           full = true;
           break;
         }
@@ -186,11 +187,12 @@ function makeMatcher(pattern: string, regex: boolean, caseSensitive: boolean): M
 }
 
 /**
- * The lines to show for the matches of one file: each match (`L12 [Foo.bar]: code`) with its
- * context lines (`L11- code`); overlapping contexts merge, separate groups are split by "--".
- * Each block is added to the response whole; `count` is how many matches it holds.
+ * The lines to show for the matches of one file: each match (`src/a.ts:12 [Foo.bar]: code`, the
+ * location ready to cite) with its context lines (`src/a.ts-11- code`, grep's convention);
+ * overlapping contexts merge, separate groups are split by "--". Each block is added to the
+ * response whole; `count` is how many matches it holds.
  */
-function matchBlocks(group: readonly Match[], lines: readonly string[], symbols: readonly CodeSymbol[], context: number) {
+function matchBlocks(filePath: string, group: readonly Match[], lines: readonly string[], symbols: readonly CodeSymbol[], context: number) {
   const matchCols = new Map(group.map((m) => [m.line, m.col]));
   const blocks: { lines: string[]; count: number }[] = [];
   let current: { lines: string[]; count: number; last: number } | null = null;
@@ -201,7 +203,7 @@ function matchBlocks(group: readonly Match[], lines: readonly string[], symbols:
       blocks.push({ lines: current.lines, count: current.count });
       current = null;
     }
-    current ??= { lines: context > 0 && blocks.length > 0 ? ["  --"] : [], count: 0, last: from - 1 };
+    current ??= { lines: context > 0 && blocks.length > 0 ? ["--"] : [], count: 0, last: from - 1 };
     for (let n = current.last + 1; n <= to; n++) {
       const text = lines[n - 1] ?? "";
       const col = matchCols.get(n);
@@ -209,9 +211,9 @@ function matchBlocks(group: readonly Match[], lines: readonly string[], symbols:
         // A match (even if an earlier match's context reached it): marked with ":" and its definition.
         const inside = enclosing(symbols, n);
         const indent = text.length - text.trimStart().length;
-        current.lines.push(`  L${n}${inside ? ` [${inside.qualifiedName}]` : ""}: ${clip(text.trim(), MAX_LINE_CHARS, Math.max(0, col - indent))}`);
+        current.lines.push(`${location(filePath, n)}${inside ? ` [${inside.qualifiedName}]` : ""}: ${clip(text.trim(), MAX_LINE_CHARS, Math.max(0, col - indent))}`);
       } else {
-        current.lines.push(`  L${n}- ${clip(text.trim(), MAX_LINE_CHARS)}`);
+        current.lines.push(`${filePath}-${n}- ${clip(text.trim(), MAX_LINE_CHARS)}`);
       }
     }
     current.last = Math.max(current.last, to);

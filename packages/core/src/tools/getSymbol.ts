@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { tidySignature } from "../map/render.ts";
 import { displayId, resolveSymbolRef } from "../symbols/symbolRef.ts";
-import { clip, CONTAINER_KINDS, lastLine, numbered, SYMBOL_KINDS, TextBudget, unresolvedSymbolText } from "./format.ts";
+import { clip, CONTAINER_KINDS, lastLine, location, numbered, SYMBOL_KINDS, TextBudget, unresolvedSymbolText } from "./format.ts";
 import { readIndexedFile, staleNote } from "./repoFiles.ts";
 import { defineTool } from "./types.ts";
 
@@ -33,8 +33,9 @@ const schema = z
 export const getSymbolTool = defineTool({
   name: "code_get_symbol",
   description:
-    "Show the source code of one definition (function, method, class, type…), with its location, doc comment and " +
-    "enclosing class. Pass the `path:Name` identifier other tools print, or just a name if it is unique — if several " +
+    "Show the source code of one definition (function, method, class, type…), with its location as `path:start-end` " +
+    "(cite it as is), its doc comment and enclosing class. This is the way to read a function or class: pass the " +
+    "`path:Name` identifier other tools print, or just a name if it is unique — if several " +
     "definitions match you get the list to choose from. For a class or interface, the default (concise) lists its " +
     "members with their lines instead of the whole body: then get the member you need (`path:Class.method`), or ask " +
     'for response_format "detailed". To read code that is not a definition (imports, top-level code, config) use ' +
@@ -49,7 +50,7 @@ export const getSymbolTool = defineTool({
     const end = lastLine(s);
     const container = s.containerId ? await index.reader.symbol(s.containerId) : null;
     const header = [
-      `${displayId(s)} — ${s.kind}, lines ${s.range.start.line}-${end}${s.exported ? ", exported" : ""}`,
+      `${displayId(s)} — ${s.kind} at ${location(s.path, s.range.start.line, end)}${s.exported ? ", exported" : ""}`,
       ...(container ? [`In: ${displayId(container)} (${container.kind})`] : []),
       ...(s.doc ? [`Doc: ${s.doc}`] : []),
     ];

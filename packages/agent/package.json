@@ -1,0 +1,14 @@
+{
+  "name": "@codegraph/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "0.135.0",
+    "@codegraph/core": "workspace:*",
+    "openai": "7.39.0"
+  }
+}

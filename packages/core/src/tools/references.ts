@@ -1,12 +1,13 @@
 /**
  * code_references: who uses a definition (incoming) or what it uses (outgoing), resolved through
- * imports by phase 4, grouped by file and by the definition where each use happens.
+ * imports by phase 4, in file order, grouped by the definition where each use happens; every use
+ * line starts with its location as `path:line`, ready to cite.
  */
 import { z } from "zod";
 import type { ResolvedReference } from "../refs/types.ts";
 import { displayId, resolveSymbolRef } from "../symbols/symbolRef.ts";
 import type { CodeSymbol } from "../symbols/types.ts";
-import { clip, TextBudget, unresolvedSymbolText } from "./format.ts";
+import { clip, location, TextBudget, unresolvedSymbolText } from "./format.ts";
 import { kindArg, symbolArg } from "./getSymbol.ts";
 import { isUnder, normalizeToolPath, readIndexedFile, requireIndexedPath, staleNote, type FileContent } from "./repoFiles.ts";
 import { defineTool, ToolError, type ToolContext } from "./types.ts";
@@ -34,10 +35,11 @@ export const referencesTool = defineTool({
   description:
     "Find where a definition is used (direction \"incoming\": calls, type uses, `new`, extends/implements, imports) " +
     "or what it uses (\"outgoing\"), as resolved through the imports — unlike code_grep it does not confuse two things " +
-    "with the same name, nor match comments. Results are grouped by file and by the function or method where each use " +
-    "is, with the line number and the line of code; outgoing uses also show the target as `path:Name`. Uses the index " +
-    "could not resolve (calls on objects of unknown type, dynamic access) are missing here: if you expected more, try " +
-    "code_grep with the name. For a class, incoming lists uses of the class itself; ask about a method to see its callers.",
+    "with the same name, nor match comments. Results are grouped by the function or method where each use is, each " +
+    "with its location as `path:line` (cite it as is) and the line of code; outgoing uses also show the target as " +
+    "`path:Name`. Uses the index could not resolve (calls on objects of unknown type, dynamic access) are missing " +
+    "here: if you expected more, try code_grep with the name. For a class, incoming lists uses of the class itself; " +
+    "ask about a method to see its callers.",
   schema,
   examples: [{ symbol: "resolveFocus" }, { symbol: "packages/core/src/indexing/indexRepo.ts:indexRepo", direction: "outgoing" }],
   async handler(ctx, args) {
@@ -79,7 +81,7 @@ export const referencesTool = defineTool({
       throw new ToolError(`\`offset\` ${args.offset} is past the end: there are ${listed.length} uses.`, 'Use a smaller offset, e.g. "offset": 0.');
     }
 
-    // Render one page, grouped by file and by the definition each use is in.
+    // Render one page, in file order, grouped by the definition each use is in.
     const page = listed.slice(args.offset, args.offset + args.limit);
     const names = await nameMap(reader, page);
     const contents = new Map<string, FileContent | null>();
@@ -94,10 +96,8 @@ export const referencesTool = defineTool({
       const sameLine: ResolvedReference[] = [];
       while (i < page.length && sameLineAs(page[i] as ResolvedReference, r)) sameLine.push(page[i++] as ResolvedReference);
       const block: string[] = [];
-      if (r.path !== currentFile) {
-        const content = await fileContent(ctx, contents, r.path);
-        block.push(`${r.path}${content?.stale ? " (changed since indexed)" : ""}`);
-      }
+      // Each use line carries its own `path:line`; a file that changed since indexing goes in the closing note.
+      if (r.path !== currentFile) await fileContent(ctx, contents, r.path);
       if (r.path !== currentFile || r.fromSymbolId !== currentFrom) {
         const from = r.fromSymbolId ? names.get(r.fromSymbolId) : null;
         block.push(from ? `  in ${from.qualifiedName}:` : "  at top level:");
@@ -150,13 +150,17 @@ function sameLineAs(a: ResolvedReference, b: ResolvedReference): boolean {
   return a.path === b.path && a.range.start.line === b.range.start.line && a.fromSymbolId === b.fromSymbolId;
 }
 
-/** "L63  call  <code>" for the uses on one line, plus, for outgoing, where each one leads. */
+/**
+ * "src/a.ts:63  call  <code>" for the uses on one line (the location ready to cite), plus, for
+ * outgoing, where each one leads.
+ */
 function useLine(uses: readonly ResolvedReference[], content: FileContent | null, names: ReadonlyMap<string, CodeSymbol>, direction: "incoming" | "outgoing"): string {
   const first = uses[0] as ResolvedReference;
   const line = first.range.start.line;
   const code = content ? clip((content.lines[line - 1] ?? "").trim(), 160) : "(file not readable)";
   const kinds = [...new Set(uses.map((u) => u.kind))].join("/");
-  if (direction === "incoming") return `L${line}  ${kinds}  ${code}${uses.length > 1 ? `  (×${uses.length})` : ""}`;
+  const where = location(first.path, line);
+  if (direction === "incoming") return `${where}  ${kinds}  ${code}${uses.length > 1 ? `  (×${uses.length})` : ""}`;
   const targets = [
     ...new Set(
       uses.map((u) => {
@@ -167,7 +171,7 @@ function useLine(uses: readonly ResolvedReference[], content: FileContent | null
       }),
     ),
   ];
-  return `L${line}  ${kinds}  ${code}  → ${targets.join(", ")}`;
+  return `${where}  ${kinds}  ${code}  → ${targets.join(", ")}`;
 }
 
 /** Symbols named by a page of references (their sources and targets), in one query. */

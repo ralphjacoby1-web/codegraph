@@ -6,6 +6,7 @@
  * formats their output. Every phase adds one debug command that stays forever.
  */
 import { Command } from "commander";
+import { registerAskCommand } from "./commands/ask.ts";
 import { registerAstCommand } from "./commands/ast.ts";
 import { registerFilesCommand } from "./commands/files.ts";
 import { registerIndexCommand } from "./commands/index.ts";
@@ -14,6 +15,10 @@ import { registerRankCommand } from "./commands/rank.ts";
 import { registerRefsCommand } from "./commands/refs.ts";
 import { registerSymbolsCommand } from "./commands/symbols.ts";
 import { registerToolsCommands } from "./commands/tools.ts";
+import { loadDotEnv } from "./env.ts";
+
+// Secrets (ANTHROPIC_API_KEY) can live in a .env file; see env.ts and .env.example.
+loadDotEnv();
 
 const program = new Command()
   .name("codegraph")
@@ -28,6 +33,7 @@ registerIndexCommand(program);
 registerRankCommand(program);
 registerMapCommand(program);
 registerToolsCommands(program);
+registerAskCommand(program);
 
 // parseAsync because the command actions are async; any error ends up here with a clean message.
 program.parseAsync().catch((err: unknown) => {

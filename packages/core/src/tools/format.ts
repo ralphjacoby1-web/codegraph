@@ -49,6 +49,16 @@ export class TextBudget {
   }
 }
 
+/**
+ * A location as the model should cite it: `path:12` or `path:12-30`. Every tool that shows code
+ * prints its locations in this form, so a citation is copied, not assembled: in the first live
+ * runs a small model given "lines 12-30" under a separate path header wrote "(lines 12-30)", a
+ * bare file name, or the `path:Name` identifier — all useless as citations.
+ */
+export function location(path: string, start: number, end = start): string {
+  return end > start ? `${path}:${start}-${end}` : `${path}:${start}`;
+}
+
 /** "  218│code": right-aligned line number, a bar, the line as is. */
 export function numbered(line: number, width: number, text: string): string {
   return `${String(line).padStart(width)}│${text}`;

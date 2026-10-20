@@ -3,3 +3,7 @@ dist/
 coverage/
 *.log
 .DS_Store
+# Secrets (API keys): never committed. .env.example documents the variables.
+.env
+.env.*
+!.env.example
