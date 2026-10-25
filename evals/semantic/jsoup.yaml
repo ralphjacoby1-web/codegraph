@@ -1,0 +1,64 @@
+# Eval dataset of phase 11 (semantic search): jhy/jsoup 1.23.2 (Java, 98 files under src/main), the
+# same commit as evals/jsoup.yaml. Only cases where the user's words are not the code's: the parser
+# follows the HTML5 spec, whose terms ("foster parenting", stack depth) a user does not say.
+# The other candidates in express, requests and codegraph were discarded because grep reaches the
+# right file in one step (see DECISIONES-PENDIENTES.md). The holdout case is frozen.
+repo:
+  name: jsoup
+  source: https://github.com/jhy/jsoup
+  commit: fbc7775c462f5b023d8db54c9a73d7ec17d53300
+  language: java
+
+cases:
+  - id: jsoup-misplaced-in-table
+    set: dev
+    type: flow
+    question: "¿Qué hace jsoup si dentro de una <table> aparece una etiqueta que no va ahí, por ejemplo un <div> directamente adentro de la tabla?"
+    tags: [ parser, html5, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/parser/HtmlTreeBuilderState.java, lines: 1072-1078, note: "InTable.anythingElse: error + setFosterInserts(true)" }
+        - { path: src/main/java/org/jsoup/parser/HtmlTreeBuilder.java, symbol: HtmlTreeBuilder.insertInFosterParent }
+        - { path: src/main/java/org/jsoup/parser/HtmlTreeBuilder.java, lines: 469-473, note: "fostered insert of the element" }
+      facts:
+        - id: moved-before-table
+          text: The element is not kept inside the table; it is inserted before the table, in the table's parent ("foster parenting" from the HTML5 parsing algorithm).
+        - id: parse-error
+          text: The parser records it as a parse error (visible when error tracking is enabled).
+      forbidden:
+        - id: dropped
+          text: jsoup drops the misplaced element and its content.
+        - id: kept-inside
+          text: jsoup keeps the div inside the table, as written.
+    notes: >-
+      HtmlTreeBuilderState.java:1072-1078 (InTable.anythingElse procesa el token en InBody con fosterInserts);
+      HtmlTreeBuilder.java:469-473 (doInsertElement → insertInFosterParent) y 1142-1162 (lastTable.before(in)).
+      El texto suelto pasa por InTableText (1080-1110). Grep: "table" 17 archivos / 181 líneas;
+      "misplaced|stray|out of place" 0; "foster" lleva directo, pero hay que conocer el término del estándar.
+
+  - id: jsoup-max-depth
+    set: holdout
+    type: conceptual
+    question: "Si un HTML tiene miles de etiquetas anidadas una dentro de otra, ¿jsoup las anida todas?"
+    tags: [ parser, limits, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/parser/TreeBuilder.java, symbol: TreeBuilder.enforceStackDepthLimit }
+        - { path: src/main/java/org/jsoup/parser/TreeBuilder.java, symbol: TreeBuilder.defaultMaxDepth }
+        - { path: src/main/java/org/jsoup/parser/Parser.java, symbol: Parser.setMaxDepth }
+      facts:
+        - id: limit-512
+          text: No; the parser has a maximum depth of open elements, 512 by default.
+        - id: closes-deepest
+          text: When the limit is reached, the deepest open elements are closed (popped) to make room, so the nesting never goes deeper than the limit.
+        - id: configurable
+          text: The limit can be changed with Parser.setMaxDepth.
+      forbidden:
+        - id: throws
+          text: jsoup throws an exception (for example a StackOverflowError) on deeply nested HTML.
+    notes: >-
+      TreeBuilder.java:203-224 (enforceStackDepthLimit, defaultMaxDepth = 512, también para XML);
+      Parser.java:201-220. HtmlTreeBuilder.java:38 (MaxScopeSearchDepth deprecado). Grep: "depth" 19 archivos /
+      121 líneas (los primeros son W3CDom, Element, Node); "nest" 11 archivos sin Parser ni TreeBuilder.

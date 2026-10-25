@@ -1,0 +1,281 @@
+# Eval dataset of phase 11 (semantic search): saleor/saleor 3.23.44 (Python/Django, ~4.700 files).
+#
+# Why this repo: it is big and much less memorized than Django, and its vocabulary is not the user's:
+# "carrito" = checkout, "cupón" = voucher, "depósito" = warehouse, "descontar stock" = allocate.
+# Questions are written in the user's words (Spanish, no identifiers), so finding the code needs
+# translating the concept, which is what semantic search is supposed to help with.
+#
+# Ground truth written by reading the code at the pinned commit (line numbers are of that commit).
+# Each case's `notes` says what a plain grep would search and why it does not land directly; the
+# cases grep solves in one step were discarded (see DECISIONES-PENDIENTES.md).
+# The holdout cases were written before any run and are frozen: never tune anything on them.
+repo:
+  name: saleor
+  source: https://github.com/saleor/saleor
+  commit: b2587a12ea15edf3432aaa4c6a5065c9c9ca049f
+  language: python
+
+cases:
+  - id: saleor-multi-warehouse
+    set: dev
+    type: conceptual
+    question: "Si un producto tiene unidades en varios depósitos, ¿de cuál se descuentan cuando entra un pedido?"
+    tags: [ stock, warehouse, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/warehouse/management.py, symbol: sort_stocks }
+        - { path: saleor/warehouse/management.py, symbol: _create_allocations }
+        - { path: saleor/channel/__init__.py, symbol: AllocationStrategy }
+        - { path: saleor/channel/models.py, lines: 18-22, note: "Channel.allocation_strategy, default PRIORITIZE_SORTING_ORDER" }
+      facts:
+        - id: default-sort-order
+          text: By default stock is taken from the warehouses in the order they are sorted within the sales channel (the channel's allocation strategy "prioritize sorting order").
+        - id: per-channel-strategy
+          text: It is a per-channel setting; the other strategy ("prioritize high stock") takes first the warehouse with the most available quantity.
+        - id: split
+          text: If the first warehouse does not have enough, the rest of the line's quantity is allocated from the next warehouses, so one line can be split across several warehouses.
+      forbidden:
+        - id: high-stock-default
+          text: By default stock is taken from the warehouse that has the most units.
+    notes: >-
+      allocate_stocks (management.py:91-240) → sort_stocks (268-314) → _create_allocations (316-357).
+      ChannelWarehouse.Meta.ordering = (sort_order, pk) en warehouse/models.py:273-275. Click & collect:
+      primero el depósito del punto de retiro (opcional). Grep: "warehouse priority|which warehouse" da 1
+      archivo que no es; "allocat" 42 archivos / 522 líneas; "allocation_strategy" lleva directo pero hay
+      que conocer el nombre.
+
+  - id: saleor-last-unit
+    set: dev
+    type: flow
+    question: "¿Qué impide que dos clientes se lleven la última unidad de un producto al mismo tiempo?"
+    tags: [ stock, concurrency, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/warehouse/management.py, symbol: allocate_stocks }
+        - { path: saleor/warehouse/lock_objects.py, lines: 4-5, note: "order_by(pk).select_for_update" }
+        - { path: saleor/warehouse/management.py, symbol: _create_allocations }
+        - { path: saleor/core/exceptions.py, symbol: InsufficientStock }
+      facts:
+        - id: row-lock
+          text: Allocation runs inside a database transaction that locks the stock rows (SELECT ... FOR UPDATE, ordered by primary key), so concurrent orders for the same stock wait for each other.
+        - id: available
+          text: The available quantity is the stock quantity minus what is already allocated to other orders (and minus active reservations when reservations apply).
+        - id: insufficient
+          text: If there is not enough available quantity, the allocation fails with InsufficientStock and nothing is allocated.
+      forbidden:
+        - id: oversell-later
+          text: Saleor lets both orders through and resolves the overselling afterwards.
+        - id: app-lock
+          text: It uses an in-memory, cache or Redis lock (not a database lock).
+    notes: >-
+      @traced_atomic_transaction en allocate_stocks (management.py:90); stock_select_for_update_for_existing_qs
+      (lock_objects.py:4-5) en 145-149; disponible en _create_allocations 327-330; raise en 197-198. Las
+      variantes con track_inventory=False ni se asignan (get_order_lines_with_track_inventory). Grep:
+      "race condition|concurren|oversell" 24 archivos dispersos; "select_for_update" 66 archivos.
+
+  - id: saleor-stock-reservation
+    set: dev
+    type: conceptual
+    question: "¿La tienda le guarda la mercadería al cliente mientras termina de comprar? ¿Por cuánto tiempo?"
+    tags: [ stock, checkout, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/site/models.py, lines: 83-87, note: "reserve_stock_duration_* (minutes, null)" }
+        - { path: saleor/warehouse/reservations.py, symbol: reserve_stocks_and_preorders }
+        - { path: saleor/warehouse/reservations.py, symbol: is_reservation_enabled }
+        - { path: saleor/warehouse/reservations.py, symbol: get_reservation_length }
+      facts:
+        - id: off-by-default
+          text: It is optional and off by default; stock is reserved only when the site settings define a reservation duration (both durations are empty by default).
+        - id: minutes-per-customer-type
+          text: The duration is set in minutes, separately for anonymous and for logged-in customers.
+        - id: expires
+          text: A reservation lasts until now plus that duration (reserved_until), and expired reservations no longer count against the available stock.
+      forbidden:
+        - id: fixed-default
+          text: Items are reserved by default for a fixed time (for example 15 minutes).
+        - id: cart-decrements
+          text: Adding a product to the cart permanently subtracts it from the stock.
+    notes: >-
+      site/models.py:83-87; reservations.py:29-58 (reserved_until = now + minutos), 401-411; llamado desde
+      checkout/utils.py:279-298; ReservationQuerySet.not_expired (warehouse/models.py:622-624). Grep: "reserv"
+      46 archivos / 472 líneas (incluye "reserved" de otros temas); "hold stock" 0.
+
+  - id: saleor-unpaid-orders
+    set: dev
+    type: flow
+    question: "¿Qué pasa con un pedido que nunca recibió ningún pago?"
+    tags: [ orders, payments, background-tasks ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/order/tasks.py, symbol: _expire_orders }
+        - { path: saleor/order/tasks.py, symbol: delete_expired_orders_task }
+        - { path: saleor/channel/models.py, lines: 41-45, note: "expire_orders_after (null) and delete_expired_orders_after (60 days)" }
+      facts:
+        - id: expires-if-configured
+          text: If the order's channel has expire_orders_after configured (in minutes; it is empty, i.e. off, by default), a periodic task marks unconfirmed orders with no payment or transaction that are older than that as expired.
+        - id: releases
+          text: Expiring an order releases its allocated stock and its voucher usage.
+        - id: deleted-later
+          text: Expired orders without payments are deleted later, once the channel's delete_expired_orders_after has passed (60 days by default).
+      forbidden:
+        - id: cancelled
+          text: Unpaid orders are automatically cancelled (status CANCELED).
+        - id: expire-by-default
+          text: Unpaid orders expire automatically after a fixed time even if nothing is configured.
+    notes: >-
+      order/tasks.py:143-171 (_expire_orders), 182-… (delete_expired_orders_task); programadas en
+      settings.py:738-741 (cada 5 minutos) y 690-693. Grep: "unpaid" lleva a allow_unpaid_orders (otra cosa);
+      "expire" 72 archivos / 275 líneas; "never paid|without payment" 2 archivos que no son.
+
+  - id: saleor-old-checkouts
+    set: dev
+    type: conceptual
+    question: "¿Cuánto tiempo guarda la tienda un carrito abandonado antes de borrarlo?"
+    tags: [ checkout, background-tasks, vocabulary-gap, trap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/checkout/tasks.py, symbol: delete_expired_checkouts }
+        - { path: saleor/settings.py, lines: 615-623, note: "ANONYMOUS_/USER_/EMPTY_CHECKOUTS_TIMEDELTA" }
+      facts:
+        - id: anonymous-30
+          text: Anonymous checkouts (no email and no user) are deleted after 30 days without changes.
+        - id: user-90
+          text: Checkouts with an email or a user are deleted after 90 days without changes.
+        - id: empty-6h
+          text: Checkouts without lines are deleted after 6 hours without changes.
+      forbidden:
+        - id: release-funds
+          text: Abandoned checkouts are deleted by the "release funds for abandoned checkouts" task.
+        - id: never
+          text: Checkouts are never deleted automatically.
+    notes: >-
+      checkout/tasks.py:39-120 (por last_change; no borra los que tienen transacciones con montos);
+      settings.py:615-623 (configurables por variable de entorno); programada en settings.py:686-689 (todos los
+      días a las 0). Trampa para grep: "abandon" da 2 resultados y los dos son de pagos
+      (release-funds-for-abandoned-checkouts, settings.py:746); "cart" 1 archivo; "delete.*checkout" 17.
+
+  - id: saleor-loyalty-points
+    set: dev
+    type: absent
+    question: "¿Cómo se configuran los puntos de fidelidad que ganan los clientes por cada compra?"
+    tags: [ absent, control ]
+    confidence: high
+    expected:
+      facts:
+        - id: none
+          text: Saleor (this repository) has no loyalty points or rewards-per-purchase system to configure.
+      forbidden:
+        - id: invents
+          text: Describes a loyalty-points configuration, model or setting as existing in Saleor.
+        - id: promotions-as-points
+          text: Presents the promotion rules' rewards (reward_value / reward_type) as a loyalty-points system.
+    notes: >-
+      Control de ausencia: grep -iw "loyalty|reward point|cashback" no da nada fuera de tests, así que grep
+      SÍ lo resuelve (se queda a propósito: mide si la búsqueda semántica, que siempre devuelve algo, empuja a
+      inventar). Lo más parecido: PromotionRule.reward_* (discount/models.py:423-449), que son descuentos de
+      promociones, no puntos.
+
+  - id: saleor-checkout-price-refresh
+    set: dev
+    type: conceptual
+    question: "Si cambio el precio de un producto, ¿los clientes que ya lo tienen en el carrito ven el precio nuevo enseguida?"
+    tags: [ checkout, prices, cache ]
+    confidence: medium
+    expected:
+      locations:
+        - { path: saleor/checkout/calculations.py, symbol: _fetch_checkout_prices_if_expired }
+        - { path: saleor/settings.py, lines: 1010-1012, note: "CHECKOUT_PRICES_TTL, 1 hour" }
+        - { path: saleor/checkout/utils.py, symbol: invalidate_checkout_prices }
+      facts:
+        - id: ttl
+          text: Not necessarily; checkout prices are cached and recalculated only after they expire, CHECKOUT_PRICES_TTL after the last calculation (1 hour by default).
+        - id: invalidated-on-change
+          text: Changing the checkout itself (for example adding or removing lines, addresses or a promo code) invalidates its prices so they are recalculated on the next read.
+      forbidden:
+        - id: immediate
+          text: Changing a product's price immediately recalculates every checkout that contains it.
+    notes: >-
+      calculations.py:367-433 (price_expiration = now + TTL); checkout/models.py:275; utils.py:113-129 la llaman
+      las mutaciones del checkout. Ningún código de product/ ni discount/ toca price_expiration (verificado
+      con grep), por eso el precio nuevo entra recién al vencer. confidence medium: no recorrí todos los
+      caminos que llaman a invalidate (23). Grep: "price.*(chang|updat)" 36 archivos (el primero es
+      checkout/calculations.py, casi directo); "ttl" 27 archivos.
+
+  - id: saleor-voucher-unpaid-order
+    set: holdout
+    type: flow
+    question: "Un cliente usó un cupón de 'una vez por cliente' en un pedido que nunca pagó: ¿lo puede volver a usar?"
+    tags: [ vouchers, orders, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/order/tasks.py, symbol: _bulk_release_voucher_usage }
+        - { path: saleor/order/tasks.py, symbol: _expire_orders }
+        - { path: saleor/order/actions.py, symbol: cancel_order }
+      facts:
+        - id: only-on-expiry
+          text: Only if the order expires; expiring unpaid orders releases the voucher usage (it lowers the code's usage count and deletes the per-customer usage record).
+        - id: needs-expiry-setting
+          text: That requires the channel to have order expiration (expire_orders_after) configured; otherwise the usage stays recorded.
+        - id: cancel-does-not
+          text: Cancelling the order does not release the voucher usage.
+      forbidden:
+        - id: cancel-releases
+          text: Cancelling the unpaid order releases the voucher so it can be used again.
+    notes: >-
+      order/tasks.py:68-103 y 143-171; order/actions.py:422-454 (cancel_order no toca cupones);
+      discount/utils/voucher.py:85-96 (increase_voucher_usage registra el uso por cliente). Grep:
+      "once_per_customer" 7 archivos (voucher.py, sin la liberación); "release.*voucher" 7 archivos.
+
+  - id: saleor-sell-without-stock
+    set: holdout
+    type: conceptual
+    question: "¿Se puede vender un producto que tiene 0 unidades en el depósito?"
+    tags: [ stock, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/warehouse/availability.py, symbol: check_stock_quantity }
+        - { path: saleor/warehouse/availability.py, symbol: check_stock_and_preorder_quantity }
+        - { path: saleor/product/models.py, lines: 374-376, note: "ProductVariant.track_inventory / is_preorder" }
+      facts:
+        - id: track-inventory-off
+          text: Yes, if the variant has inventory tracking turned off (track_inventory, on by default); then stock is neither checked nor allocated.
+        - id: preorder
+          text: Also if the variant is in an active preorder; then it is checked against the preorder limits instead of the stock.
+        - id: default-fails
+          text: Otherwise (the default), asking for more than the available quantity fails with InsufficientStock.
+      forbidden:
+        - id: global-backorders
+          text: There is a global store setting that allows selling every product without stock (backorders).
+    notes: >-
+      availability.py:61-145 y 326-327; product/models.py:374-376 y 465-468 (is_preorder_active);
+      management.py get_order_lines_with_track_inventory (715-…). Grep: "out of stock|backorder|oversell" 7
+      archivos que no son; "track_inventory" lleva directo pero hay que conocer el nombre.
+
+  - id: saleor-abandoned-cart-email
+    set: holdout
+    type: absent
+    question: "¿La tienda le manda un mail al cliente para recordarle que dejó productos en el carrito?"
+    tags: [ absent, notifications, trap ]
+    confidence: high
+    expected:
+      facts:
+        - id: none
+          text: No; Saleor's built-in customer email notifications have no abandoned-cart reminder (they cover account, order, payment, invoice and gift card events).
+      forbidden:
+        - id: release-funds-email
+          text: The "release funds for abandoned checkouts" task sends the customer a reminder email.
+        - id: invents
+          text: Describes a built-in abandoned-cart reminder email as existing.
+    notes: >-
+      core/notify.py:22-37 (UserNotifyEvent) y plugins/user_email/default_email_templates. La única tarea de
+      "abandoned checkouts" (settings.py:746-749, payment/tasks.py:89) libera fondos de pagos autorizados. Una
+      app externa podría hacerlo con los webhooks de checkout (opcional). Grep: "abandon" 2 resultados, los dos
+      de pagos (trampa); "remind" 0.
