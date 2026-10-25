@@ -41,6 +41,9 @@ importers:
       '@codegraph/core':
         specifier: workspace:*
         version: link:../core
+      '@codegraph/embeddings':
+        specifier: workspace:*
+        version: link:../embeddings
       '@codegraph/eval':
         specifier: workspace:*
         version: link:../eval
@@ -85,6 +88,12 @@ importers:
         specifier: ^1.0.21
         version: 1.0.21
 
+  packages/embeddings:
+    dependencies:
+      '@codegraph/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/eval:
     dependencies:
       '@codegraph/agent':
@@ -93,6 +102,9 @@ importers:
       '@codegraph/core':
         specifier: workspace:*
         version: link:../core
+      '@codegraph/embeddings':
+        specifier: workspace:*
+        version: link:../embeddings
       yaml:
         specifier: 2.9.1
         version: 2.9.1

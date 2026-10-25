@@ -11,7 +11,7 @@
     "test": "vitest run",
     "test:live": "node scripts/test-live.mjs",
     "test:watch": "vitest",
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/agent --noEmit && tsc -p packages/eval --noEmit && tsc -p packages/cli --noEmit"
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/embeddings --noEmit && tsc -p packages/agent --noEmit && tsc -p packages/eval --noEmit && tsc -p packages/cli --noEmit"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
