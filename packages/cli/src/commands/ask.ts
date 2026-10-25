@@ -40,6 +40,7 @@ type AskCliOptions = {
   json?: boolean;
   transcript: boolean;
   repairCitations: boolean;
+  flex?: boolean;
 };
 
 export function registerAskCommand(program: Command): void {
@@ -72,6 +73,7 @@ export function registerAskCommand(program: Command): void {
     .option("--verbose", "mostrar también lo que devuelve cada tool")
     .option("--json", "imprimir el transcript completo en JSON")
     .option("--no-transcript", "no guardar el transcript en disco")
+    .option("--flex", "con openai: nivel Flex (mitad de precio, más lento; a veces sin capacidad, sin cobrar)")
     .option("--no-repair-citations", "no pedir que reescriba la respuesta cuando sus citas path:línea faltan o casi todas son inválidas")
     .action(async (repo: string, question: string, opts: AskCliOptions) => {
       const limits = {
@@ -93,6 +95,7 @@ export function registerAskCommand(program: Command): void {
           onEvent: progress,
           ...(opts.transcript ? {} : { transcriptDir: false as const }),
           ...(opts.repairCitations ? {} : { repairCitations: false }),
+          ...(opts.flex ? { serviceTier: "flex" as const } : {}),
         });
         if (opts.json) {
           console.log(JSON.stringify(result.transcript, null, 2));
@@ -198,7 +201,7 @@ function formatStats(r: AskResult): string {
     `Tokens: entrada ${n(r.usage.inputTokens)} · salida ${n(r.usage.outputTokens)} · caché leída ${n(r.usage.cacheReadTokens)} · caché escrita ${n(r.usage.cacheWriteTokens)}`,
     t.provider === "ollama"
       ? `Costo: US$ 0 (modelo local ${t.model}) · tiempo ${(t.durationMs / 1000).toFixed(1)} s · ${tokensPerSecond(t)} tokens/s de salida`
-      : `Costo estimado: ${r.costUsd === null ? `desconocido (${t.cost.note ?? "sin precios"})` : `US$ ${r.costUsd.toFixed(4)}`} (precios al ${t.cost.pricesAsOf}) · tiempo ${(t.durationMs / 1000).toFixed(1)} s`,
+      : `Costo estimado: ${r.costUsd === null ? `desconocido (${t.cost.note ?? "sin precios"})` : `US$ ${r.costUsd.toFixed(4)}`} (precios al ${t.cost.pricesAsOf}${t.turns.some((turn) => turn.serviceTier === "flex") ? ", nivel Flex" : ""}) · tiempo ${(t.durationMs / 1000).toFixed(1)} s`,
     `Citas: ${r.citations.length - invalid.length} válidas${invalid.length > 0 ? ` · ${invalid.length} inválidas: ${invalid.map((c) => `${c.text} (${c.reason})`).join(", ")}` : ""}`,
     ...(t.citationRepair ? [repairLine(t.citationRepair)] : []),
     ...(r.transcriptPath ? [`Transcript: ${r.transcriptPath}`] : []),
