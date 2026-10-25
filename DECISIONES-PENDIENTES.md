@@ -1,7 +1,166 @@
 # Decisiones pendientes de revisión (fases 10 a 12)
 
-> Trabajo hecho sin supervisión. Cada decisión dice qué elegí, qué alternativas había, por qué y qué
-> tendrías que revisar. El resumen va arriba de todo cuando termine.
+> Trabajo hecho sin supervisión el 2026-10-25. Arriba: el resumen. Después, cada decisión con qué elegí,
+> qué alternativas había, por qué y qué tendrías que revisar. Al final de este resumen, una explicación
+> pensada para aprender.
+
+## Resumen
+
+### Qué quedó hecho
+- **Fase 10 cerrada y commiteada** en `fase-10` (5 commits). La calibración del juez está lista para que la
+  completes vos (D10.2): `C:\Users\ralph\.codegraph\evals\runs\2026-10-23T02-27-base\calibration.yaml`.
+- **Fase 11 completa** en `fase-11`:
+  - Dataset semántico de 12 casos (8 dev + 4 holdout congelado antes de correr nada), 10 en Saleor y 2 en
+    jsoup, verificados leyendo el código, con el análisis de grep por caso (D11.1–D11.3).
+  - Búsqueda semántica híbrida: chunks por símbolo, embeddings locales (Ollama) y de OpenAI detrás de una
+    interfaz, vectores en SQLite con fuerza bruta, BM25 con FTS5, fusión RRF, incremental y retomable;
+    `code_search_semantic`, `codegraph embed` y `codegraph search`; tests sin APIs (D11.5–D11.9).
+  - Eval: líneas de base, la tool en el dev nuevo y viejo, ablaciones híbrida/semántica/BM25 con luna y nano.
+    Conclusión: **ninguna diferencia de corrección sale del ruido** [provisorio: juez sin calibrar]; con luna la
+    tool **baja el costo del agente 17–22%** en el dataset difícil (sólido, del transcript); **nano no la usa**.
+    Recomendación: la tool queda opcional, modo híbrido; reranking no (detalle en "Fase 11, paso 3").
+- **Fase 12 completa** en `fase-12`: servidor MCP por stdio (`packages/mcp`), `pnpm -s codegraph mcp <repo>`,
+  bin para clientes, tests con el cliente en memoria y prueba de punta a punta por stdio sobre este repo,
+  Saleor y express. Configuración lista para copiar en `packages/mcp/README.md` (y abajo, en "Config MCP").
+- `pnpm typecheck` y `pnpm test` en verde (317 tests, 3 salteados) en `fase-12`. CLAUDE.md actualizado.
+
+### Qué quedó pendiente
+- Tu calibración del juez (todo lo que depende del puntaje es provisorio hasta entonces).
+- Holdout de la fase 11: no se corrió (la regla era confirmar solo una ganancia en dev más allá del ruido).
+- BM25 en español (stopwords y palabras con tilde), `qwen3-embedding` con un Ollama más nuevo, más casos
+  difíciles, que nano use la tool (guía en el prompt).
+- MCP: transporte Streamable HTTP; mirarlo en MCP Inspector (interfaz).
+- Sin push (como pediste). Nada en `main`.
+
+### Gasto total
+**≈ US$ 0,52 de US$ 2,00** (detalle por corrida en la tabla de abajo). Lo local (Ollama) no costó nada.
+
+### Las 5 cosas más importantes para revisar (en orden)
+1. **Calibrar el juez** (D10.2): sin eso, todas las "correcciones" de este archivo son provisorias. ~30 min.
+2. **El dataset de la fase 11** (D11.1, D11.3): quedaron 12 casos y no los ~20 que esperabas, porque descarté
+   todos los candidatos de express, requests y codegraph (grep los resuelve en un paso). Mirá el caso de
+   confianza media (`saleor-checkout-price-refresh`, casi directo con grep) y decidí si querés más casos de
+   Saleor para tener poder estadístico.
+3. **La conclusión de la fase 11** ("Fase 11, paso 3"): la tool no mejora la corrección detectable y nano no la
+   usa; el único efecto sólido es el ahorro de costo con luna, medido en 8 casos de un repo. ¿Te convence dejarla
+   opcional y no en la base?
+4. **Embeddings** (D11.5): la eval usa OpenAI (mejor recall; tu código de los repos de la eval va a OpenAI, como
+   ya va con el agente) y `codegraph embed` usa Ollama por defecto (privado y gratis). ¿Querés otro default? Para
+   probar `qwen3-embedding` hay que actualizar Ollama (no lo hice: es instalar software).
+5. **Probar el servidor MCP en Claude Code o Claude Desktop** con la configuración de abajo (yo lo probé solo
+   con un cliente por script). Decisiones discutibles: SDK 1.x en vez de 2.x (D12.1), `openWorldHint: false`
+   aunque la búsqueda use la API de OpenAI (D12.2).
+
+### Ramas a mergear, en orden
+Todas son lineales, cada una sale de la anterior (no hay conflictos):
+1. `phases/nr9` (si todavía no está en `main`: tiene las fases 8 y 9; `main` está en la fase 7)
+2. `fase-10` (sale de `phases/nr9`)
+3. `fase-11` (sale de `fase-10`)
+4. `fase-12` (sale de `fase-11`)
+
+Desde `main`: `git merge --ff-only fase-10`, después `fase-11`, después `fase-12` (o directamente
+`fase-12`, que contiene todo). `DECISIONES-PENDIENTES.md` está desde `fase-11`.
+
+### Config MCP (Windows, lista para copiar)
+**Claude Code**, en `.mcp.json` en la raíz del proyecto que quieras explorar (o con `claude mcp add`, ver
+`packages/mcp/README.md`). El repo tiene que estar indexado (`pnpm codegraph index <repo>`):
+```json
+{
+  "mcpServers": {
+    "codegraph": {
+      "command": "node",
+      "args": ["C:\\Users\\ralph\\Projects\\codebase_RAG\\packages\\mcp\\bin\\codegraph-mcp.mjs", "${CLAUDE_PROJECT_DIR:-.}"]
+    }
+  }
+}
+```
+**Claude Desktop**, en `%APPDATA%\Claude\claude_desktop_config.json` (Settings → Developer → Edit Config),
+un servidor por repo:
+```json
+{
+  "mcpServers": {
+    "codegraph-saleor": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "C:\\Users\\ralph\\Projects\\codebase_RAG\\packages\\mcp\\bin\\codegraph-mcp.mjs",
+        "C:\\Users\\ralph\\.codegraph\\evals\\checkouts\\saleor@b2587a12ea15"
+      ]
+    }
+  }
+}
+```
+Saleor ya está indexado y embebido (con OpenAI, bge-m3 y nomic): ahí aparece `code_search_semantic`.
+
+### Espacio en disco que dejé
+- `~/.codegraph/index/*.semantic.db`: Saleor 234 MB (tres modelos), jsoup 49 MB, los chicos < 10 MB. Se pueden
+  borrar sin romper nada (son derivados; `codegraph embed` los rehace). No borré nada tuyo.
+- El índice de Django (~200 MB, de la sesión anterior) sigue ahí: el borrador decía que se puede borrar.
+- Modelos de Ollama que bajé: `nomic-embed-text` (274 MB) y `bge-m3` (1,2 GB).
+
+---
+
+## Explicación para aprender (qué hice y por qué)
+
+**1. El problema de la fase 11.** Las tools de la fase 8 buscan por NOMBRE (`find_symbol`) o por TEXTO exacto
+(`grep`). Si el usuario pregunta "¿de qué depósito se descuenta el stock?", nada del código dice "depósito": dice
+`warehouse`, `allocate`, `sort_stocks`. El modelo tiene que adivinar las palabras del código. La búsqueda
+semántica intenta encontrar código por lo que SIGNIFICA.
+
+**2. Embeddings.** Un modelo de embeddings convierte un texto en una lista de números (un vector de 768–1536
+dimensiones) entrenado para que textos de significado parecido queden cerca. "Cerca" se mide con el coseno del
+ángulo entre vectores; si los normalizo a largo 1, el coseno es simplemente la suma de los productos (el
+"producto punto"). Buscar = embeber la pregunta y quedarse con los vectores de código con mayor producto punto.
+Con 13 mil chunks eso son 20 millones de multiplicaciones: 34–100 ms en JavaScript. Por eso no hizo falta una
+base vectorial: la "fuerza bruta" alcanza y es exacta.
+
+**3. Chunks.** No se embebe un archivo entero (el vector promediaría todo) ni una línea (sin contexto): un
+chunk por función/método/clase. Para no repetir código, cada línea pertenece a la definición más interna que la
+contiene (la clase guarda sus campos y un `⋮` donde van los métodos). Las funciones larguísimas se parten en
+ventanas que se solapan. El texto no lleva números de línea a propósito: si agregás algo arriba, el texto de la
+función de abajo no cambia y su vector sale de la caché.
+
+**4. Caché por hash e incremental.** Cada chunk se identifica por el hash de su texto (sha256). Antes de
+embeber, pregunto "¿ya tengo un vector para este hash con este modelo?". Por eso la segunda corrida tarda 14 s
+en vez de 5 minutos, y cambiar un archivo solo re-embebe sus chunks. Cada lote se guarda al llegar: si cortás
+con Ctrl+C, la próxima corrida sigue donde quedó.
+
+**5. BM25 y por qué "híbrida".** BM25 es la búsqueda clásica por palabras de los buscadores: premia los chunks
+que contienen las palabras de la consulta, pesando más las palabras RARAS. SQLite la trae (FTS5). Es mejor que
+los embeddings cuando la consulta tiene un nombre exacto; los embeddings ganan con sinónimos. "Híbrida" corre las
+dos y las combina con RRF: como sus puntajes están en escalas distintas, solo se usan las POSICIONES:
+puntaje = 1/(60 + puesto en la lista 1) + 1/(60 + puesto en la lista 2). Lo que sale arriba en las dos gana.
+
+**6. Interfaces.** `core` no llama a ningún modelo (regla del proyecto): define `EmbeddingProvider` (una función
+`embed(textos)`) y el paquete `embeddings` trae las implementaciones (Ollama local, OpenAI por API, y una falsa
+para los tests que usa "hashing de palabras"). Lo mismo con el almacenamiento: `VectorStore` es la interfaz y
+SQLite la implementación. Así los tests no necesitan red ni API keys.
+
+**7. Medir antes de concluir.** Para elegir el modelo de embeddings no le pregunté a un LLM: medí recall@10
+(¿qué fracción de las ubicaciones correctas aparece entre los 10 primeros?) con las preguntas del dev. OpenAI
+recuperó 2–4× más que los locales. Para la tool en sí, la eval de la fase 10: mismas preguntas, 3 repeticiones,
+con y sin la tool, y un intervalo de confianza para la diferencia. Si el intervalo toca el 0, la diferencia
+puede ser azar ("dentro del ruido"). Un truco que salió solo: nano casi no llamó a la tool, así que sus tres
+corridas "con la tool" son en realidad la misma configuración repetida, y su dispersión (−0,04 a +0,08) muestra
+cuánto se mueve el puntaje por puro azar. Sirve para no creerse un +0,08.
+
+**8. MCP.** El Model Context Protocol es un estándar para que una aplicación con un LLM (Claude Code, Claude
+Desktop) use herramientas de otro programa. El cliente lanza nuestro servidor como un proceso y hablan JSON-RPC
+por su entrada y salida estándar (stdio): el cliente pide `tools/list` (qué herramientas hay, con su JSON Schema)
+y `tools/call` (ejecutá esta con estos argumentos). Por eso la salida estándar es sagrada: un `console.log`
+suelto mete texto que el cliente intenta leer como JSON y rompe la conversación; todo log va a stderr.
+
+**9. El servidor es fino.** No reimplementé nada: `tools/list` devuelve `toolDefinitions()` y `tools/call` llama
+a `runTool()`, lo mismo que usa el agente de la fase 9. Usé el `Server` de bajo nivel del SDK porque deja
+armar la lista en el momento (la búsqueda semántica aparece solo si ese repo tiene vectores). Las "annotations"
+(`readOnlyHint`…) le dicen al cliente que ninguna tool cambia nada, para que pueda usarlas sin pedir permiso
+para cada una. Los errores (argumentos mal, path fuera del repo) vuelven como resultado con `isError`, que el
+modelo lee y corrige, no como excepción.
+
+**10. Windows y el cwd.** Los clientes lanzan el servidor desde cualquier carpeta. El lanzador
+`bin/codegraph-mcp.mjs` es JavaScript plano que registra `tsx` (para poder importar TypeScript sin compilar) y
+resuelve todas las rutas desde su propia ubicación, así no depende de dónde lo arranquen.
+
+---
 
 ## Gasto en APIs pagas (tope duro: US$ 2,00)
 
@@ -88,7 +247,7 @@ modelos de OpenAI, que son los que vas a usar en serio. Quedan **US$ 1,48** del 
 
 ### D11.2 Holdout congelado
 - 4 casos `set: holdout` (3 de Saleor, 1 de jsoup), escritos antes de cualquier corrida y commiteados en
-  `fase-11` antes de correr nada (commit "Fase 11: dataset semántico…"). Hash del dataset completo al
+  `fase-11` antes de correr nada (commit `991a333`, "Fase 11: dataset semántico…"). Hash del dataset completo al
   congelarlo: `41891a4922d80386`. No miré respuestas del holdout para ajustar nada.
 
 ### D11.3 Tabla de casos
@@ -380,3 +539,75 @@ tool − sin ella, con IC 95% (bootstrap jerárquico); "*" = más allá del ruid
   solo tendría sentido si un dataset más grande mostrara casos donde la tool se usa y el resultado correcto
   queda abajo del top 8. Lo que sí probaría antes: que nano la use (guía en el prompt) y la mejora de BM25 en
   español (D11.9).
+
+---
+
+## Fase 12: servidor MCP (rama `fase-12`)
+
+### Qué quedó
+- `packages/mcp` (`@codegraph/mcp`): `src/server.ts` (`createCodegraphServer`), `src/stdio.ts`
+  (`runStdioServer`, `repoFromArgs`, guarda de stdout), `src/env.ts` (carga el `.env` del proyecto),
+  `bin/codegraph-mcp.mjs` (lanzador para clientes), `scripts/smoke.ts` (prueba de punta a punta por stdio),
+  `README.md` (configuración), `test/server.test.ts` (6 tests con el cliente en memoria del SDK).
+- `pnpm codegraph mcp <repo>` (CLI) y el bin `codegraph-mcp`.
+
+### D12.1 SDK y versión
+- `@modelcontextprotocol/sdk` **1.32.1**, fijo. Verificado en npm el 2026-10-25: la última es 1.32.2 (salió
+  hace 2 días; preferí una con ~3 semanas, por prudencia con dependencias recién publicadas) y la línea v2
+  existe con paquetes separados (`@modelcontextprotocol/server` 2.4.0). Pediste `@modelcontextprotocol/sdk`,
+  que es la línea 1.x (sigue recibiendo arreglos). Leí la API en los `.d.ts` del paquete, no de memoria.
+- **Revisar**: si querés pasar a v2 (`@modelcontextprotocol/server`), el cambio queda en `server.ts` y
+  `stdio.ts`.
+
+### D12.2 `Server` de bajo nivel en vez de `McpServer.registerTool`
+- `registerTool` pide registrar cada tool con su schema (y vuelve a validar con él), y la lista queda fija.
+  Con el `Server` de bajo nivel, `tools/list` devuelve `toolDefinitions()` (los mismos JSON Schema que ve el
+  agente) y `tools/call` llama a `runTool()` (que ya valida y nunca tira). Cero reimplementación, y la lista
+  puede depender del repo (la semántica aparece o no).
+- `isError` de `runTool` → `CallToolResult.isError: true` (error de tool que el modelo lee y corrige), nunca
+  una excepción del protocolo.
+- Annotations en todas: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`,
+  `openWorldHint: false`, más `title`. Decisión discutible: con vectores de OpenAI, `code_search_semantic`
+  manda la consulta a la API de OpenAI; igual la marqué "mundo cerrado" porque lo que consulta es el repo.
+
+### D12.3 Cuándo aparece `code_search_semantic`
+- Solo si el índice semántico de ESTE snapshot abre con un proveedor usable y una consulta de prueba
+  responde (así un Ollama apagado o una key inválida no la listan). Un éxito se recuerda; un fallo se vuelve
+  a probar en el próximo `tools/list` (podés correr `codegraph embed` con el cliente abierto). Si la llaman
+  sin estar listada: error de tool con el comando.
+- Costo de la prueba con OpenAI: un embedding de la palabra "probe" por sesión (≈ US$ 0,0000002).
+
+### D12.4 stdout, Windows y cwd
+- `guardStdout()` manda `console.log/info/debug` a stderr antes de arrancar; los logs del servidor van a
+  stderr. Revisé core/embeddings: no imprimen (regla de core); el CLI tampoco imprime al cargar el `.env`.
+- El lanzador `bin/codegraph-mcp.mjs` registra el loader de `tsx` y resuelve todo desde su propia ruta: no
+  depende del directorio de trabajo. Paths con backslash: `repoFromArgs` hace `path.resolve`. Probado con el
+  cliente lanzándolo desde `%TEMP%`.
+- Repo: argumento, o `CODEGRAPH_REPO`, o `CLAUDE_PROJECT_DIR` (Claude Code la define; así el `.mcp.json` del
+  proyecto puede usar `${CLAUDE_PROJECT_DIR:-.}`).
+- `pnpm codegraph mcp` sin `-s` rompe el protocolo (pnpm imprime su cabecera en stdout): por eso el README
+  recomienda el bin.
+- Al cerrarse stdin (así termina Claude Code en Windows) el servidor cierra el índice y sale.
+
+### D12.5 Nombre del paquete
+- Lo llamé `packages/mcp` como pediste, aunque el CLAUDE.md decía `packages/mcp-server`. Borré el
+  placeholder `packages/mcp-server/README.md` (solo decía "vacío a propósito"; queda en el historial) y
+  actualicé el CLAUDE.md.
+- El CLAUDE.md decía "12 MCP server (Streamable HTTP)": hice stdio, que es lo que pediste para esta fase.
+  **Pendiente**: Streamable HTTP (para usarlo remoto o con varios clientes) — el SDK lo trae
+  (`StreamableHTTPServerTransport`); es otro `stdio.ts`.
+
+### D12.6 Pruebas
+- `test/server.test.ts` (cliente en memoria del SDK, sin procesos ni APIs): lista sin vectores (6) y con
+  vectores (7, con `hashEmbedder`), llama a cada tool, error de argumentos, sin índice (arranca y cada tool
+  dice qué correr), path fuera del repo (`..` y absoluto de Windows), `.env` nunca se muestra, tool no
+  listada, repo desde argumento/env.
+- De punta a punta por stdio (`scripts/smoke.ts`, el SDK como cliente, servidor lanzado como proceso hijo
+  desde `%TEMP%`): **este repo** (con un `CODEGRAPH_HOME` temporal para no tocar tu índice, vectores
+  locales bge-m3), **Saleor** (vectores de OpenAI) y express. En los tres: 7 tools `[ro]`, todas responden,
+  `..` y argumentos inválidos dan `isError`. Saleor: `code_search_semantic` "how long abandoned carts are kept
+  before they are deleted" → `saleor/checkout/tasks.py:39-98 delete_expired_checkouts` primero (0,8 s);
+  `code_references` 0,3 s, `code_grep` 0,2 s.
+- MCP Inspector: no lo usé (es interactivo, y la variante `--cli` se baja con npx); el script cubre lo mismo
+  desde el lado del cliente. **Revisar**: si querés verlo en la interfaz,
+  `npx @modelcontextprotocol/inspector node C:\Users\ralph\Projects\codebase_RAG\packages\mcp\bin\codegraph-mcp.mjs <repo>`.
