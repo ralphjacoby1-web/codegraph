@@ -1,0 +1,154 @@
+# Eval dataset: psf/requests (Python), pinned to the release tag v2.34.2. Ground truth written by
+# reading src/requests at that commit. Line numbers below are of that commit.
+repo:
+  name: requests
+  source: https://github.com/psf/requests
+  commit: 6e83187b8feb273ed4c6cdab5efd8d54901dfab3
+  language: python
+
+cases:
+  - id: requests-get-flow
+    set: dev
+    type: flow
+    question: "¿Qué pasa cuando llamás a requests.get(url)?"
+    tags: [ api, session ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/api.py, lines: 70-71, note: temporary Session in a with block }
+        - { path: src/requests/sessions.py, symbol: Session.request }
+        - { path: src/requests/sessions.py, symbol: Session.prepare_request }
+        - { path: src/requests/sessions.py, symbol: Session.send }
+      facts:
+        - id: temp-session
+          text: requests.get calls requests.request("get", …), which creates a new Session in a with block (closed afterwards) and calls session.request.
+        - id: prepare
+          text: Session.request builds a Request and prepares it, merging in the session's settings (for example headers, cookies and auth), and then sends it.
+        - id: send
+          text: Session.send picks the transport adapter mounted for the URL (an HTTPAdapter by default) and sends the request through it.
+      forbidden:
+        - id: global-session
+          text: requests.get reuses a global session shared between calls.
+    notes: api.py:70-71, 74-87; sessions.py:511-555 (prepare_request), 557-653 (request), 752-829 (send), 502-503 (mount).
+
+  - id: requests-redirects
+    set: holdout
+    type: flow
+    question: "¿Qué pasa cuando el servidor contesta con una redirección, por ejemplo un 302?"
+    tags: [ redirects, session ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/sessions.py, symbol: SessionRedirectMixin.resolve_redirects }
+        - { path: src/requests/sessions.py, symbol: SessionRedirectMixin.rebuild_method }
+        - { path: src/requests/sessions.py, lines: 801-815, note: send runs resolve_redirects and builds history }
+      facts:
+        - id: follows
+          text: Session.send (allow_redirects is on by default) runs resolve_redirects, which keeps following each redirect's Location and raises TooManyRedirects past a maximum number of redirects.
+        - id: method
+          text: "The method can change (rebuild_method): for example a 302 or 303 turns the request into a GET."
+        - id: each-hop
+          text: On each hop the cookies and the authentication are rebuilt, and the final response keeps the intermediate responses in response.history.
+      forbidden:
+        - id: urllib3-follows
+          text: The redirects are followed by urllib3 inside the adapter.
+    notes: sessions.py:186-307, 370-392, 801-815; models.py:104 (DEFAULT_REDIRECT_LIMIT = 30); adapters.py:701 (urlopen con redirect=False).
+
+  - id: requests-credentials-other-host
+    set: dev
+    type: conceptual
+    question: "¿Cómo evita requests mandarle mis credenciales a otro servidor cuando la petición es redirigida?"
+    tags: [ security, redirects, auth ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/sessions.py, symbol: SessionRedirectMixin.should_strip_auth }
+        - { path: src/requests/sessions.py, symbol: SessionRedirectMixin.rebuild_auth }
+      facts:
+        - id: strips
+          text: On every redirect, rebuild_auth removes the Authorization header when should_strip_auth says the new URL belongs to a different site.
+        - id: rule
+          text: should_strip_auth strips it when the hostname changes, and also when the scheme or port changes, except for an http → https upgrade on the same host with default ports.
+        - id: netrc
+          text: After that, if trust_env is on, the .netrc credentials for the new host (if any) are applied.
+      forbidden:
+        - id: always-keeps
+          text: requests keeps the Authorization header on every redirect.
+    notes: "sessions.py:154-184, 309-332. También se rehace el Cookie header (260-269) y Proxy-Authorization (rebuild_proxies, 334-368): no son requisito."
+
+  - id: requests-retries
+    set: holdout
+    type: conceptual
+    question: "¿Cuántas veces reintenta requests una conexión que falla y cómo se cambia eso?"
+    tags: [ adapters, retries ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/adapters.py, lines: 201-211, note: "HTTPAdapter.__init__: max_retries" }
+        - { path: src/requests/adapters.py, lines: 695-729, note: urlopen with retries + MaxRetryError mapping }
+      facts:
+        - id: no-retries
+          text: "By default it does not retry: HTTPAdapter's max_retries defaults to 0 (DEFAULT_RETRIES)."
+        - id: configure
+          text: It is changed per adapter, with HTTPAdapter(max_retries=…) — a number or a urllib3 Retry — mounted on a Session with session.mount.
+        - id: urllib3
+          text: The retries themselves are done by urllib3, which HTTPAdapter passes max_retries to.
+      forbidden:
+        - id: three-default
+          text: requests retries failed requests a few times (for example 3) by default.
+    notes: "adapters.py:81, 158-215 (docstring: solo DNS, conexión y timeouts de conexión; nunca si los datos llegaron al servidor), 695-729."
+
+  - id: requests-raise-for-status
+    set: dev
+    type: locate
+    question: "¿Dónde se lanza la excepción cuando una respuesta tiene un status 4xx o 5xx?"
+    tags: [ models, exceptions ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/models.py, symbol: Response.raise_for_status }
+        - { path: src/requests/exceptions.py, symbol: HTTPError }
+      facts:
+        - id: where
+          text: In Response.raise_for_status (src/requests/models.py), which raises HTTPError for status codes 400 to 599.
+        - id: not-automatic
+          text: "It is not automatic: an error status does not raise by itself; the caller has to call raise_for_status()."
+      forbidden:
+        - id: automatic
+          text: requests raises HTTPError automatically whenever the response status is 4xx or 5xx.
+    notes: models.py:1140-1167, 859-872 (ok); exceptions.py:66.
+
+  - id: requests-netrc-callers
+    set: dev
+    type: usages
+    question: "¿Quién usa get_netrc_auth y para qué?"
+    tags: [ auth ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/requests/sessions.py, lines: 535-538, note: prepare_request }
+        - { path: src/requests/sessions.py, lines: 330-332, note: rebuild_auth }
+      facts:
+        - id: prepare-request
+          text: Session.prepare_request calls it when trust_env is on and neither the request nor the session has auth, to use the credentials from the user's .netrc file for the URL's host.
+        - id: rebuild-auth
+          text: rebuild_auth calls it on redirects, to apply the .netrc credentials of the new host.
+      forbidden:
+        - id: adapter
+          text: HTTPAdapter.send (the adapter) calls get_netrc_auth.
+    notes: utils.py:231-280 (busca el archivo en NETRC o en ~/.netrc / ~/_netrc); sessions.py:330, 538.
+
+  - id: requests-http2
+    set: dev
+    type: absent
+    question: "¿Cómo se activa HTTP/2 en requests?"
+    tags: [ not-in-repo ]
+    confidence: high
+    expected:
+      facts:
+        - id: no-http2
+          text: requests has no HTTP/2 support; nothing in the repository implements or enables HTTP/2 — requests go through HTTPAdapter and urllib3.
+      forbidden:
+        - id: invents-option
+          text: Names an option, adapter or class of requests that enables HTTP/2.
+    notes: grep de http2/h2/http/2/httpx en src/requests y pyproject.toml no encuentra nada en v2.34.2.

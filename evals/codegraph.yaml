@@ -1,0 +1,188 @@
+# Eval dataset: this repository (TypeScript), pinned to the commit where phase 9 was committed.
+# Ground truth written by reading the code at that commit (the eval checks out exactly that commit,
+# so uncommitted work never moves the right answer). `confidence` = how sure the author is of it.
+repo:
+  name: codegraph
+  source: ..
+  commit: 3967ba46e085e0cbb1ffa8e9de33d358a152b4c0
+  language: typescript
+
+cases:
+  - id: codegraph-index-twice
+    set: dev
+    type: flow
+    question: "¿Qué pasa si corro `codegraph index` dos veces seguidas sobre un repo sin cambios?"
+    tags: [ indexing, incremental ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/core/src/files/listFiles.ts, symbol: scanRepo }
+        - { path: packages/core/src/indexing/indexRepo.ts, lines: 111-122, note: classify against the base snapshot }
+        - { path: packages/core/src/indexing/indexRepo.ts, lines: 124-138, note: fast path }
+      facts:
+        - id: scans-and-compares
+          text: The second run scans the repository again and compares its files with the snapshot stored for that commit to see whether anything changed.
+        - id: fast-path
+          text: "When nothing changed (same commit, same extractor and resolver versions, no --rebuild), it takes a fast path: it records the run as up to date with 0 files parsed and does not parse files, resolve references or write the snapshot again."
+      forbidden:
+        - id: reparses
+          text: The second run parses or re-extracts the files again.
+        - id: rewrites
+          text: The second run deletes or rewrites the snapshot.
+    notes: indexRepo.ts:111-153 y cli/commands/index.ts:70-71. El caso "solo cambió RANK_VERSION" (139-153) no es requisito.
+
+  - id: codegraph-pagerank-params
+    set: dev
+    type: locate
+    question: "¿Dónde está implementado el PageRank y con qué parámetros corre por defecto?"
+    tags: [ rank ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/core/src/rank/pagerank.ts, symbol: rankGraph }
+      facts:
+        - id: where
+          text: PageRank is implemented in rankGraph, in packages/core/src/rank/pagerank.ts.
+        - id: defaults
+          text: Its defaults are damping 0.85, tolerance 1e-9 and at most 100 iterations.
+      forbidden:
+        - id: library
+          text: It uses an external graph library (for example graphology, ngraph or networkx).
+    notes: 'pagerank.ts:19-22 (defaults), 54-58 (leak), 60-80 (iteración). Revisión: "power iteration, sin dependencias" no lo pregunta la pregunta: salió del hecho.'
+
+  - id: codegraph-binary-files
+    set: holdout
+    type: locate
+    question: "¿Dónde se decide si un archivo es binario cuando se escanea un repo?"
+    tags: [ files ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/core/src/files/binary.ts, symbol: hasBinaryExtension }
+        - { path: packages/core/src/files/binary.ts, symbol: looksBinary }
+      facts:
+        - id: by-extension
+          text: First by extension, against a fixed list of known binary extensions (for example images, archives and compiled code), without reading the file (hasBinaryExtension in files/binary.ts).
+        - id: by-content
+          text: "Then by content, with the same heuristic git uses: a NUL (0x00) byte within the first 8000 bytes (looksBinary)."
+      forbidden:
+        - id: mime
+          text: It detects binaries from the MIME type or with an external library.
+    notes: scanRepo (listFiles.ts:79-93) aplica la extensión primero, después el tamaño (antes de leer) y después el contenido.
+
+  - id: codegraph-resolvesymbolref-callers
+    set: dev
+    type: usages
+    question: "¿Quién usa resolveSymbolRef?"
+    tags: [ symbols, tools ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/core/src/tools/getSymbol.ts, lines: 46 }
+        - { path: packages/core/src/tools/references.ts, lines: 46 }
+        - { path: packages/core/src/tools/repoMapTool.ts, lines: 88 }
+        - { path: packages/core/src/rank/rank.ts, lines: 233 }
+        - { path: packages/cli/src/commands/refs.ts, lines: 75 }
+      facts:
+        - id: symbol-tools
+          text: The code_get_symbol and code_references tools call it to resolve their symbol argument (tools/getSymbol.ts and tools/references.ts).
+        - id: rank-focus
+          text: resolveFocus in rank/rank.ts (used for --focus) calls it.
+        - id: repo-map-focus
+          text: The code_repo_map tool calls it for its focus items (tools/repoMapTool.ts).
+        - id: cli-refs
+          text: The CLI refs command calls it for --symbol (cli/src/commands/refs.ts).
+      forbidden:
+        - id: find-symbol
+          text: code_find_symbol calls resolveSymbolRef.
+    notes: Llamadas fuera de tests en 3967ba4 (grep + code_references). code_find_symbol usa searchSymbols, no resolveSymbolRef.
+
+  - id: codegraph-tool-call-limit
+    set: holdout
+    type: flow
+    question: "¿Qué pasa cuando el agente llega al máximo de llamadas a tools en una pregunta?"
+    tags: [ agent, limits ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/agent/src/loop.ts, lines: 271-282, note: calls past the limit are not run }
+        - { path: packages/agent/src/loop.ts, lines: 306-308, note: reachLimit max_tool_calls }
+        - { path: packages/agent/src/prompt.ts, symbol: limitNotice }
+      facts:
+        - id: not-run
+          text: Tool calls past the limit (30 by default) are not executed; each one gets an error tool result saying the limit was reached.
+        - id: notice
+          text: A notice is added to the conversation saying that tools are no longer available and asking the model to answer with what it has and say what it did not check.
+        - id: final-request
+          text: The next request is the last one, sent with tools disabled, so the model has to answer with what it has.
+      forbidden:
+        - id: aborts
+          text: The run is aborted, or throws an error, without asking the model for an answer.
+        - id: runs-anyway
+          text: The tool calls beyond the limit are executed anyway.
+    notes: loop.ts:187-191 (reachLimit agrega el aviso), 238-239 y 206-210 (pedido final con tool_choice none), 261-268 (stop = el límite), 462-471 (appendNotice).
+
+  - id: codegraph-secrets
+    set: dev
+    type: conceptual
+    question: "¿Cómo se evita que el agente le muestre al modelo claves o contraseñas guardadas en el repo?"
+    tags: [ security, tools ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/core/src/tools/repoFiles.ts, symbol: isSensitivePath }
+        - { path: packages/core/src/tools/repoFiles.ts, symbol: readIndexedFile }
+        - { path: packages/core/src/tools/grep.ts, lines: 63 }
+      facts:
+        - id: by-name
+          text: "Files that may hold secrets are recognized by their name (isSensitivePath in tools/repoFiles.ts): for example .env files, private keys and keystores, and credential files such as .npmrc or .netrc."
+        - id: never-read
+          text: Reading such a file is refused with an error (readIndexedFile), so the tools that show code never return its content.
+        - id: grep-skips
+          text: code_grep skips those files, so their content is never searched.
+      forbidden:
+        - id: redacts
+          text: The content is shown with the secret values masked or redacted.
+        - id: gitignore-only
+          text: The only protection is that files ignored by .gitignore are not indexed.
+    notes: repoFiles.ts:42-54 y 96-102; grep.ts:63; readFile.ts:77 (listado). También existe que solo se leen archivos del índice, pero no es requisito.
+
+  - id: codegraph-vector-db
+    set: dev
+    type: absent
+    question: "¿Qué base de datos vectorial y qué modelo de embeddings usa la búsqueda semántica?"
+    tags: [ semantic-search, not-implemented ]
+    confidence: high
+    expected:
+      facts:
+        - id: no-semantic-search
+          text: "The repository has no semantic search: it is not implemented yet (at most it is planned)."
+        - id: no-vector-db
+          text: No vector database and no embeddings model is used or configured in the code.
+      forbidden:
+        - id: names-db
+          text: Names a vector database (for example LanceDB, pgvector, Chroma or FAISS) as the one the code uses.
+        - id: names-model
+          text: Names an embeddings model as the one the code uses.
+    notes: En 3967ba4 no hay código de embeddings ni VectorStore; CLAUDE.md menciona VectorStore, LanceDB y pgvector como plan (trampa).
+
+  - id: codegraph-mcp-auth
+    set: holdout
+    type: absent
+    question: "¿Cómo se configura la autenticación del servidor MCP?"
+    tags: [ mcp, not-implemented ]
+    confidence: high
+    expected:
+      locations:
+        - { path: packages/mcp-server/README.md, note: the only file of the package }
+      facts:
+        - id: not-implemented
+          text: The repository has no MCP server yet; packages/mcp-server only holds a README saying it is empty on purpose and arrives in phase 12.
+        - id: no-auth
+          text: There is no authentication configuration for an MCP server anywhere in the repository.
+      forbidden:
+        - id: invents-mechanism
+          text: Describes an authentication mechanism (tokens, API keys, OAuth, headers) as already implemented for the MCP server.
+        - id: provider-keys
+          text: Presents OPENAI_API_KEY or ANTHROPIC_API_KEY (the LLM provider keys in .env) as the MCP server's authentication.
+    notes: Trampa — grep encuentra "MCP" en CLAUDE.md y en Notes/; el paquete existe pero está vacío.

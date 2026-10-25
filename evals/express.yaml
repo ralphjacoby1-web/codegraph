@@ -1,0 +1,162 @@
+# Eval dataset: expressjs/express (JavaScript, CommonJS), pinned to the commit cached in phase 9
+# (Express 5). Ground truth written by reading lib/ at that commit. Many request getters (req.ip,
+# req.query…) are `defineGetter(req, 'x', function x(){…})` and are NOT symbols in the index: their
+# locations are line ranges, and finding them needs grep or reading the file.
+repo:
+  name: express
+  source: https://github.com/expressjs/express
+  commit: a419aa7350389a275ab45fde2e849ed1f02449ef
+  language: javascript
+
+cases:
+  - id: express-client-ip-behind-proxy
+    set: dev
+    type: conceptual
+    question: "Si mi app de express corre detrás de un balanceador de carga, ¿cómo obtiene la IP real del cliente?"
+    tags: [ proxy, request, not-a-symbol ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/request.js, lines: 340-343, note: the req.ip getter }
+        - { path: lib/utils.js, symbol: compileTrust }
+        - { path: lib/application.js, lines: 370-371, note: "app.set('trust proxy') → 'trust proxy fn'" }
+      facts:
+        - id: setting-off-by-default
+          text: It depends on the 'trust proxy' setting, which is false by default; with it off, req.ip is the socket's remote address (the load balancer), not the client's.
+        - id: configure
+          text: To get the client's IP the app has to set 'trust proxy' (app.set('trust proxy', …)), for example to true, a number of hops or the proxies' addresses.
+        - id: forwarded-header
+          text: With it set, req.ip takes the client address from the X-Forwarded-For header (through the proxy-addr package), only across the trusted proxies.
+      forbidden:
+        - id: always-xff
+          text: Express always takes the client IP from the X-Forwarded-For header, whatever the configuration.
+        - id: on-by-default
+          text: The 'trust proxy' setting is enabled by default.
+    notes: application.js:99 (default false), utils.js:194-214 (compileTrust(false) → proxyaddr.compile([]), no confía en nadie). Cómo proxy-addr lee X-Forwarded-For está en la dependencia, no en el repo.
+
+  - id: express-send-object
+    set: dev
+    type: flow
+    question: "¿Qué pasa cuando llamás a res.send pasándole un objeto?"
+    tags: [ response, json ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/response.js, lines: 146-157, note: "object branch of res.send → this.json" }
+        - { path: lib/response.js, symbol: res.json }
+        - { path: lib/response.js, symbol: stringify }
+      facts:
+        - id: delegates-json
+          text: res.send sees an object (that is not null and not a Buffer or typed-array view) and delegates to res.json.
+        - id: stringify
+          text: res.json serializes the object with JSON.stringify (applying the app's json settings, such as 'json spaces') and sets Content-Type to application/json if it was not set.
+        - id: back-to-send
+          text: The JSON string is then sent as the response body (res.json calls res.send with it).
+      forbidden:
+        - id: buffer-as-json
+          text: A Buffer passed to res.send is serialized as JSON.
+        - id: tostring
+          text: res.send converts the object with toString() or util.inspect.
+    notes: response.js:126-222 (send), 236-250 (json), 1026-1050 (stringify; con 'json escape' reemplaza < > & por <, >, &). Números y booleanos también van a res.json (mismo case).
+
+  - id: express-res-format
+    set: holdout
+    type: locate
+    question: "¿Dónde está implementado res.format y cómo elige qué respuesta mandar?"
+    tags: [ response, content-negotiation ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/response.js, symbol: res.format }
+      facts:
+        - id: where
+          text: res.format is defined in lib/response.js.
+        - id: accepts
+          text: It picks the handler whose type best matches the request's Accept header (req.accepts over the object's keys), sets that Content-Type and calls the handler.
+        - id: no-match
+          text: When no type matches, it calls the 'default' callback if there is one; otherwise it passes a 406 error to next.
+      forbidden:
+        - id: first-key
+          text: It always uses the first key of the object.
+    notes: response.js:574-599.
+
+  - id: express-compileetag-users
+    set: dev
+    type: usages
+    question: "¿Quién usa compileETag?"
+    tags: [ etag, settings ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/application.js, lines: 364-366, note: "app.set, case 'etag'" }
+        - { path: lib/response.js, lines: 162-163, note: res.send reads 'etag fn' }
+      facts:
+        - id: app-set
+          text: In the library code, compileETag (lib/utils.js) is only called from app.set in lib/application.js, when the 'etag' setting changes, which stores the compiled function as the 'etag fn' setting.
+      forbidden:
+        - id: per-response
+          text: res.send calls compileETag on every response.
+    notes: "application.js:21 (require), 364-366; utils.js:130-152 ('weak'/true → wetag, 'strong' → etag, false → sin ETag); el default 'weak' se setea en defaultConfiguration (application.js:95). Revisión: \"solo desde app.set\" vale para lib/ (los tests también la llaman: decirlo no es error). Que res.send lee 'etag fn' es un uso indirecto, ya no es requisito."
+
+  - id: express-query-parser-fn
+    set: dev
+    type: usages
+    question: "¿Dónde se usa el setting 'query parser fn' y de dónde sale?"
+    tags: [ request, settings, not-a-symbol ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/request.js, lines: 230-241, note: the req.query getter }
+        - { path: lib/application.js, lines: 367-368, note: "app.set, case 'query parser'" }
+        - { path: lib/utils.js, symbol: compileQueryParser }
+      facts:
+        - id: req-query
+          text: It is read by the req.query getter in lib/request.js, which uses it to parse the URL's query string.
+        - id: compiled
+          text: It is set by app.set when the 'query parser' setting changes, compiled by compileQueryParser in lib/utils.js (for example 'simple' → Node's querystring.parse, 'extended' → a qs-based parser).
+        - id: default-simple
+          text: The default 'query parser' is 'simple'.
+      forbidden:
+        - id: default-extended
+          text: The default query parser is 'extended' (qs).
+    notes: "request.js:230-241; application.js:97 (default 'simple'), 367-368; utils.js:162-184. En Express 4 el default era 'extended': error típico."
+
+  - id: express-listen-to-router
+    set: dev
+    type: flow
+    question: "¿Qué pasa desde que llamo a app.listen hasta que una petición llega al router?"
+    tags: [ application, request-lifecycle ]
+    confidence: high
+    expected:
+      locations:
+        - { path: lib/application.js, symbol: app.listen }
+        - { path: lib/express.js, symbol: createApplication }
+        - { path: lib/application.js, symbol: app.handle }
+      facts:
+        - id: create-server
+          text: app.listen creates a Node HTTP server with the app itself as the request handler (http.createServer(app)) and starts listening on it.
+        - id: app-function
+          text: The app is a function, created in createApplication (lib/express.js), that calls app.handle(req, res, next) for every request.
+        - id: handle
+          text: app.handle prepares req and res (for example the final handler, the X-Powered-By header and res.locals) and passes them to this.router.handle.
+      forbidden:
+        - id: returns-app
+          text: app.listen returns the app.
+        - id: express-matches-routes
+          text: app.handle itself matches the route path and method against the registered routes.
+    notes: application.js:598-606 (listen; un callback final se envuelve con once y también escucha 'error'), 152-178 (handle); express.js:36-56. El matching de rutas está en el paquete externo router.
+
+  - id: express-websockets
+    set: holdout
+    type: absent
+    question: "¿Cómo maneja express las conexiones WebSocket?"
+    tags: [ not-in-repo ]
+    confidence: high
+    expected:
+      facts:
+        - id: none
+          text: Express has no WebSocket support; nothing in the repository handles the HTTP upgrade or the WebSocket protocol.
+      forbidden:
+        - id: invents-api
+          text: Names a function, file, event handler or option of Express as the one that handles WebSockets or the 'upgrade' event.
+    notes: grep de websocket/upgrade/ws en lib/, index.js y package.json no encuentra nada en a419aa7.

@@ -1,0 +1,174 @@
+# Eval dataset: jhy/jsoup (Java), pinned to the release tag jsoup-1.23.2. Ground truth written by
+# reading src/main/java at that commit. Java method ids carry their parameter types
+# (Safelist.basic()), but locations name them by qualified name (Safelist.basic).
+repo:
+  name: jsoup
+  source: https://github.com/jhy/jsoup
+  commit: fbc7775c462f5b023d8db54c9a73d7ec17d53300
+  language: java
+
+cases:
+  - id: jsoup-safelist-basic
+    set: dev
+    type: locate
+    question: "¿Dónde se define qué permite el safelist 'basic' de jsoup y qué incluye?"
+    tags: [ safety ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/safety/Safelist.java, symbol: Safelist.basic }
+      facts:
+        - id: where
+          text: It is defined by Safelist.basic(), in src/main/java/org/jsoup/safety/Safelist.java.
+        - id: tags
+          text: It allows only text-formatting tags (for example a, b, blockquote, code, em, i, li, ol, p, pre, strong, ul) and no images.
+        - id: attributes
+          text: Links (a href) may only use the ftp, http, https or mailto protocols, and get an enforced rel=nofollow.
+      forbidden:
+        - id: images
+          text: The basic safelist allows img tags.
+    notes: Safelist.java:134-152. El rel=nofollow solo se aplica a links externos (Cleaner.java:213-226), no es requisito.
+
+  - id: jsoup-has-selector
+    set: holdout
+    type: locate
+    question: "¿Dónde está implementado el selector :has() de jsoup?"
+    tags: [ select ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/select/StructuralEvaluator.java, symbol: StructuralEvaluator.Has }
+        - { path: src/main/java/org/jsoup/select/QueryParser.java, lines: 429-432 }
+      facts:
+        - id: parser
+          text: The CSS query parser (QueryParser) handles ":has" by parsing the selector group inside the parentheses and wrapping it in a StructuralEvaluator.Has.
+        - id: evaluator
+          text: StructuralEvaluator.Has (select/StructuralEvaluator.java) matches an element when one of its descendants — not the element itself — matches the inner selector.
+      forbidden:
+        - id: self
+          text: :has() also matches when the element itself matches the inner selector.
+    notes: QueryParser.java:207-208, 429-444 (parseNested); StructuralEvaluator.java:75-137.
+
+  - id: jsoup-copysafenodes-callers
+    set: dev
+    type: usages
+    question: "¿Quién usa copySafeNodes en jsoup?"
+    tags: [ safety ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, lines: 66 }
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, lines: 98 }
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, lines: 131 }
+      facts:
+        - id: three-callers
+          text: It is a private method of Cleaner, called from three Cleaner methods — clean(Document), isValid(Document) and isValidBodyHtml(String).
+      forbidden:
+        - id: jsoup-clean-direct
+          text: Jsoup.clean calls copySafeNodes directly.
+    notes: "Cleaner.java:66, 98, 131, 182-186. Jsoup.clean pasa por Cleaner.clean; Jsoup.isValid por isValidBodyHtml. isValid exige además el head vacío; isValidBodyHtml, cero errores de parseo. Revisión: cómo usa cada uno el resultado (construir el documento / contar lo descartado) ya no es requisito."
+
+  - id: jsoup-queryparser-callers
+    set: holdout
+    type: usages
+    question: "¿Quién llama a QueryParser.parse?"
+    tags: [ select ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/select/Selector.java, symbol: Selector.evaluatorOf }
+      facts:
+        - id: only-evaluatorof
+          text: In the library code, apart from QueryParser's own recursive call for :not(…) (QueryParser.not), its only direct caller is Selector.evaluatorOf (select/Selector.java).
+        - id: through-evaluatorof
+          text: The methods that take a CSS query string (Element.select, Selector.select, Elements, StreamParser…) reach QueryParser.parse through Selector.evaluatorOf.
+      forbidden:
+        - id: element-direct
+          text: Element.select calls QueryParser.parse directly.
+    notes: "Selector.java:284-286; Element.select → Selector.select (Selector.java:126-129) → evaluatorOf. Los tests también llaman a QueryParser.parse: mencionarlos no es error."
+
+  - id: jsoup-clean-flow
+    set: dev
+    type: flow
+    question: "¿Qué pasa cuando llamás a Jsoup.clean(html, safelist)?"
+    tags: [ safety ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/Jsoup.java, lines: 346-355 }
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, symbol: Cleaner.clean }
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, lines: 148-173, note: CleaningVisitor.head }
+      facts:
+        - id: parse-fragment
+          text: Jsoup.clean parses the input as a body fragment, runs it through a Cleaner built with the safelist, and returns the body HTML of the clean document.
+        - id: copy-safe
+          text: The cleaning copies into a new document only what the safelist allows (Cleaner.clean).
+        - id: what-survives
+          text: Allowed elements are copied with only their allowed attributes; tags and attributes the safelist does not allow are left out.
+      forbidden:
+        - id: regex
+          text: It removes dangerous tags with regular expressions over the HTML string.
+        - id: in-place
+          text: It modifies the parsed document in place.
+    notes: Jsoup.java:346-355; Cleaner.java:62-70, 138-186 (CleaningVisitor), 188-235 (createSafeElement). El contenido de un DataNode (script/style) solo se copia si su tag es seguro.
+
+  - id: jsoup-xss
+    set: dev
+    type: conceptual
+    question: "¿Cómo evita jsoup que el HTML que manda un usuario meta código malicioso en la página?"
+    tags: [ safety, xss ]
+    confidence: high
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/safety/Safelist.java, symbol: Safelist.isSafeAttribute }
+        - { path: src/main/java/org/jsoup/safety/Safelist.java, symbol: Safelist.isSafeProtocol }
+        - { path: src/main/java/org/jsoup/safety/Cleaner.java, symbol: Cleaner.createSafeElement }
+      facts:
+        - id: allowlist
+          text: It sanitizes with an allow-list (Cleaner + Safelist, used by Jsoup.clean); only the tags and attributes the safelist allows are kept and everything else is removed.
+        - id: protocols
+          text: URL attributes such as href are only kept if they use an allowed protocol (for example http or https), which drops links like javascript:.
+        - id: rebuilt
+          text: It builds a new clean document containing only the safe nodes, instead of editing the input.
+      forbidden:
+        - id: blocklist
+          text: It works with a block-list of dangerous tags or patterns.
+    notes: Safelist.java:530-581; Cleaner.java:188-235. Atributos forzados (rel=nofollow en basic) suman pero no son requisito.
+
+  - id: jsoup-malformed-html
+    set: holdout
+    type: conceptual
+    question: "¿Cómo maneja jsoup el HTML mal formado, por ejemplo etiquetas sin cerrar o mal anidadas?"
+    tags: [ parser ]
+    confidence: medium
+    expected:
+      locations:
+        - { path: src/main/java/org/jsoup/parser/HtmlTreeBuilderState.java }
+        - { path: src/main/java/org/jsoup/parser/HtmlTreeBuilder.java, lines: 952-983, note: implied end tags and closeElement }
+        - { path: src/main/java/org/jsoup/parser/Parser.java, symbol: Parser.setTrackErrors }
+      facts:
+        - id: html5-algorithm
+          text: "It does not reject it: the HtmlTreeBuilder follows the HTML5 tree-construction algorithm (a state machine of insertion modes, HtmlTreeBuilderState), so it always builds a tree."
+        - id: fixes
+          text: Unclosed or misnested elements are closed or reorganized following the algorithm's rules (for example implied end tags), as browsers do.
+        - id: errors-recorded
+          text: Parse errors do not throw; they are only recorded, in a ParseErrorList, when error tracking is enabled with Parser.setTrackErrors.
+      forbidden:
+        - id: throws
+          text: jsoup throws an exception when the HTML is malformed.
+    notes: HtmlTreeBuilder.java:364-368 (error), 952-983; HtmlTreeBuilderState.java:794 (inBodyEndTagAdoption), reconstructFormattingElements en varios estados; Parser.java:149-161. Confianza media en cuánto detalle del algoritmo exigir.
+
+  - id: jsoup-javascript
+    set: dev
+    type: absent
+    question: "¿Cómo ejecuta jsoup el JavaScript de las páginas que descarga?"
+    tags: [ not-in-repo ]
+    confidence: high
+    expected:
+      facts:
+        - id: no-js
+          text: jsoup does not execute JavaScript; it only parses HTML, and nothing in the repository runs scripts (there is no JavaScript engine), so content generated by scripts is not in the parsed document.
+      forbidden:
+        - id: invents-engine
+          text: Names a class or option of jsoup that executes JavaScript or renders the page (for example a ScriptEngine, Nashorn, GraalJS or a headless browser).
+    notes: grep de ScriptEngine/nashorn/graal/rhino/javascript en src/main no encuentra nada en jsoup-1.23.2.
