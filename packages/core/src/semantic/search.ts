@@ -10,6 +10,7 @@
  * complete one is used. The provider for it comes from `embedderFor`, which returns null when that
  * model cannot be used here (an API model without its key): then the next complete model is tried.
  */
+import fs from "node:fs";
 import type { OpenedIndex } from "../indexing/openIndex.ts";
 import { openSqliteVectorStore, semanticDbPath } from "../store/sqlite/vectorStore.ts";
 import { isUnder } from "../tools/repoFiles.ts";
@@ -82,16 +83,30 @@ export type OpenSemanticOptions = {
   repoLabel?: string;
 };
 
+/**
+ * Opens the semantic database for reading, retrying a few times when another process holds its
+ * lock (two eval runs starting together, or `codegraph embed` writing a batch): with
+ * `node-sqlite3-wasm` a read during a write fails ("database is locked", "disk I/O error") instead
+ * of waiting. Any other error is real and goes up as is (it is not "there is no index").
+ */
+async function openWithRetry(file: string, attempts = 6): Promise<VectorStore> {
+  for (let i = 1; ; i++) {
+    try {
+      return openSqliteVectorStore(file, "read");
+    } catch (err) {
+      if (i >= attempts || !/locked|busy|I\/O error/i.test(err instanceof Error ? err.message : String(err))) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 250 * i));
+    }
+  }
+}
+
 /** Opens the semantic index of the snapshot `opened` points to. */
 export async function openSemanticIndex(opened: OpenedIndex, options: OpenSemanticOptions): Promise<SemanticIndex> {
   const started = performance.now();
   const label = options.repoLabel ?? opened.repoPath;
-  let store: VectorStore;
-  try {
-    store = openSqliteVectorStore(semanticDbPath(opened.dbPath), "read");
-  } catch {
-    throw new SemanticIndexNotFoundError(label, "No hay índice semántico para este repo", "missing");
-  }
+  const file = semanticDbPath(opened.dbPath);
+  if (!fs.existsSync(file)) throw new SemanticIndexNotFoundError(label, "No hay índice semántico para este repo", "missing");
+  const store = await openWithRetry(file);
   try {
     const fingerprint = filesFingerprint(await opened.reader.files());
     const snapshot = await store.findSnapshot(opened.repo.repoId, fingerprint);
