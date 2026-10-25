@@ -13,8 +13,9 @@ import { registerFilesCommand } from "./commands/files.ts";
 import { registerIndexCommand } from "./commands/index.ts";
 import { registerMapCommand } from "./commands/map.ts";
 import { registerRankCommand } from "./commands/rank.ts";
-import { registerSemanticCommands } from "./commands/semantic.ts";
+import { registerMcpCommand } from "./commands/mcp.ts";
 import { registerRefsCommand } from "./commands/refs.ts";
+import { registerSemanticCommands } from "./commands/semantic.ts";
 import { registerSymbolsCommand } from "./commands/symbols.ts";
 import { registerToolsCommands } from "./commands/tools.ts";
 import { loadDotEnv } from "./env.ts";
@@ -38,6 +39,7 @@ registerToolsCommands(program);
 registerAskCommand(program);
 registerEvalCommands(program);
 registerSemanticCommands(program);
+registerMcpCommand(program);
 
 // parseAsync because the command actions are async; any error ends up here with a clean message.
 program.parseAsync().catch((err: unknown) => {
