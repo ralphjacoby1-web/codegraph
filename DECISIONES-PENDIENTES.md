@@ -5,9 +5,26 @@
 
 ## Gasto en APIs pagas (tope duro: US$ 2,00)
 
-| # | qué | estimado (dry-run) | real | acumulado |
+| # | qué | estimado (dry-run, US$) | real (US$) | acumulado (US$) |
 |---|---|---|---|---|
-| — | (todavía nada) | | | US$ 0,0000 |
+| 1 | línea de base nano, dev nuevo (24 resp.) | 0,032 (hasta 0,050) | 0,0419 | 0,0419 |
+| 2 | línea de base luna, dev nuevo (24) | 0,023 (hasta 0,040) | 0,0423 | 0,0842 |
+| 3 | embeddings OpenAI jsoup | ≈ 0,010 | 0,0072 | 0,0914 |
+| 4 | embeddings OpenAI Saleor | 0,061 (alto) | 0,0375 | 0,1289 |
+| 5 | embeddings OpenAI codegraph + express + requests | 0,0103 | 0,0080 | 0,1369 |
+| 6 | luna híbrido, dev nuevo (24) | 0,024 (hasta 0,043) | 0,0360 | 0,1729 |
+| 7 | nano híbrido, dev nuevo (24) | 0,033 (hasta 0,052) | 0,0452 | 0,2181 |
+| 8 | nano solo semántica, dev nuevo (24) | ≈ 0,033 | 0,0462 | 0,2643 |
+| 9 | nano solo BM25, dev nuevo (24) | ≈ 0,033 | 0,0470 | 0,3113 |
+| 10 | luna híbrido, dev viejo (60) | 0,060 (hasta 0,11) | 0,0541 | 0,3654 |
+| 11 | nano híbrido, dev viejo (60) | ≈ 0,08 | 0,0795 | 0,4449 |
+| 12 | luna solo semántica, dev nuevo (24) | ≈ 0,024 | 0,0345 | 0,4794 |
+| 13 | luna solo BM25, dev nuevo (24) | ≈ 0,024 | 0,0377 | 0,5171 |
+| — | consultas de prueba (search, MCP) con embeddings de OpenAI | < 0,0001 | < 0,0001 | **≈ US$ 0,517** |
+
+Cada corrida llevó `--budget` como freno duro y antes su dry-run. Lo local (Ollama: bge-m3 y nomic en
+Saleor, jsoup y este repo) no costó nada. No se corrió nada con qwen3:8b: el tope alcanzó para usar los
+modelos de OpenAI, que son los que vas a usar en serio. Quedan **US$ 1,48** del tope.
 
 ---
 
@@ -94,3 +111,272 @@
 - Validación: `pnpm codegraph eval prepare evals/semantic` (los dos repos ya estaban indexados) y
   `eval run evals/semantic --set all --dry-run`: dataset válido, **32 ubicaciones esperadas verificadas
   contra los índices**.
+
+### D11.4 Línea de base sin semántica (dev nuevo, 8 casos × 3)
+
+| corrida | modelo | corrección [provisoria: juez sin calibrar] | hechos | tocadas | citadas | tools/resp. | costo |
+|---|---|---|---|---|---|---|---|
+| `2026-10-25T14-22-sem-base-nano` | gpt-5-nano | 0,35 (±0,22) | 0,31 | 0,39 | 0,24 | 9,3 | US$ 0,0419 |
+| `2026-10-25T14-22-sem-base-luna` | gpt-6-luna | 0,75 (±0,07) | 0,76 | 0,90 | 0,71 | ~17 | US$ 0,0423 |
+
+- El dataset nuevo es mucho más difícil que el viejo (luna: 0,93 → 0,75; nano: 0,71 → 0,35). Lo que sí vale
+  sin juez: nano **toca solo el 39%** de las ubicaciones esperadas (no encuentra el código), luna el 90%.
+  Nano llegó al límite de turnos en 9 de 24 respuestas.
+
+---
+
+## Fase 11, paso 2: plan de implementación (escrito antes de codear)
+
+### P1. Chunks (qué se embebe)
+- **Uno por símbolo "unidad"**: funciones, métodos, constructores, clases, interfaces, enums, records,
+  tipos, namespaces. Campos, constantes y variables NO son unidades: quedan dentro del chunk de su
+  contenedor (clase) o del código de nivel superior del archivo. Así un modelo de Django (casi todo campos)
+  es un chunk con sus campos, y `settings.py` (casi todo constantes) son chunks de nivel superior.
+- **Sin duplicar**: el chunk de una clase tiene solo SUS líneas (cabecera, docstring, campos) y un `⋮` donde
+  van los métodos, que tienen su propio chunk (la misma idea que el mapa de la fase 7).
+- **Símbolos largos**: si las líneas propias pasan de 80 líneas o ~3.000 caracteres, se parten en ventanas
+  de 60 líneas con 10 de solapamiento; cada ventana lleva en la cabecera el path y el nombre del símbolo.
+  Motivo: un embedding de una función de 300 líneas promedia todo y no matchea con nada; y los modelos
+  locales cortan la entrada (bge-m3 8k tokens, nomic 2k en Ollama).
+- **Nivel superior**: las líneas del archivo que no son de ninguna unidad, agrupadas y en ventanas igual.
+- **Archivos sin gramática** (markdown, yaml, html…): ventanas de líneas, igual que el nivel superior.
+- **Afuera**: tests/ejemplos/fixtures (misma regla que el mapa, `isTestCodePath`), migraciones de Django
+  (`/migrations/`), lockfiles, `.svg`, `.min.js`, `.map`, JSON > 50 KB, archivos > 200 KB y archivos de
+  secretos (`isSensitivePath`). Motivo: costo (en Saleor los tests son más de la mitad del código) y ruido
+  (una migración que agrega `expire_orders_after` le ganaría al código que lo usa).
+- Texto embebido: `path` + `kind nombre` + las líneas. `CHUNKER_VERSION` cambia si cambian estas reglas.
+
+### P2. Embeddings: local (Ollama) contra API (OpenAI), detrás de una interfaz chica
+- Interfaz `EmbeddingProvider` en core (`id`, `embed(texts, "document" | "query")`): core no llama a ningún
+  modelo. Los dos proveedores van en un paquete nuevo `@codegraph/embeddings` (solo `fetch`, sin SDK), que
+  usan el CLI, la eval y el servidor MCP. Alternativa descartada: ponerlos en core (rompe "core no depende
+  de un modelo") o en `agent` (el servidor MCP cargaría los SDK de OpenAI y Anthropic sin usarlos).
+- **Local**: `qwen3-embedding:0.6b` (el mejor chico para código y multilingüe) NO corre en tu Ollama 0.9.2
+  (pide actualizar; no instalo software del sistema sin vos → **revisar**). Bajé `nomic-embed-text` (137M,
+  inglés, 768 dims) y `bge-m3` (568M, multilingüe, 1024 dims). Medido en la RTX 4060 con código de Saleor:
+  nomic ≈ 9.300 tokens/s, bge-m3 ≈ 6.500 tokens/s → Saleor sin tests (~3,5M tokens) en ~6–9 min. Gratis,
+  privado (el código no sale de la máquina), latencia de consulta ~20–50 ms.
+- **API**: `text-embedding-3-small` ($0,02 por millón de tokens según la tabla de precios; Batch $0,01):
+  Saleor ≈ 3,5M tokens ≈ **US$ 0,07** una vez (después solo lo que cambia, por la caché). Latencia de
+  consulta ~200–400 ms por la red. El código sale a OpenAI (ya sale con el agente).
+- **Cómo elijo**: implemento los dos, embebo Saleor con ambos locales y con OpenAI (US$ ~0,07) y mido
+  recall@10 de las ubicaciones esperadas con las preguntas del set DEV (nunca el holdout), sin LLM y gratis.
+  Gana el mejor que entre en el tope; con empate, el local.
+
+### P3. Vectores
+- Opciones: (a) blobs Float32 en SQLite y fuerza bruta en memoria; (b) extensión vectorial (sqlite-vec):
+  **imposible**, `node-sqlite3-wasm` está compilado con `OMIT_LOAD_EXTENSION`; (c) LanceDB: dependencia
+  nativa grande (lo que la fase 5 evitó a propósito).
+- Elijo (a): ~25k vectores × 1024 dims = 25M multiplicaciones por consulta, decenas de ms en JS. Se miden
+  tiempo de consulta, de carga y tamaño en Saleor. Si no alcanzara: cuantizar a int8 (4× más chico).
+- Archivo SQLite APARTE del índice (`<índice>.semantic.db`): el índice se escribe con copia sombra
+  (copiar 100+ MB de vectores en cada `codegraph index` sería caro) y cambiar su `SCHEMA_VERSION` recrearía
+  tus índices (prohibido borrar). Mismo driver (`SqlDriver`), interfaz `VectorStore` (la que pide el
+  CLAUDE.md desde el principio).
+
+### P4. BM25 y fusión
+- Verificado: **FTS5 está compilado** en `node-sqlite3-wasm` (`ENABLE_FTS5`; probado con `bm25()`).
+  Tabla FTS5 con `tokenize = "porter unicode61"` (stemming: allocate/allocation/allocated). Al texto se le
+  agregan los identificadores partidos (`insertInFosterParent` → insert in foster parent; `_` ya separa).
+- Fusión por RRF: `score = Σ 1/(60 + rank)` sobre los top 50 de cada lista; ventanas del mismo símbolo se
+  juntan (queda la mejor).
+
+### P5. `code_search_semantic`
+- Descripción: buscar código por lo que HACE cuando no sabés los nombres; consulta en palabras (mejor en
+  inglés); resultados = candidatos, leerlos con `code_get_symbol`/`code_read_file` antes de afirmar; si sabés
+  un nombre, `code_find_symbol`; si buscás un texto exacto, `code_grep`.
+- Schema: `query` (texto), `path` (opcional, restringe a un archivo/directorio), `limit` (1–20, 8 por
+  defecto), `offset`. El MODO (híbrido/semántico/BM25) no es un argumento del modelo: es configuración (la
+  usa la eval para las ablaciones).
+- Respuesta: `path:inicio-fin  Nombre  kind` + las primeras líneas de cada resultado (como las otras tools,
+  `línea│código`, leídas del disco con el aviso de archivo desactualizado de la fase 8).
+- Se registra aparte de `TOOLS` (que siguen siendo 6): así la configuración base y su prompt no cambian
+  byte a byte y las corridas viejas siguen siendo comparables.
+
+### P6. Incremental y retomable
+- Caché de vectores por `sha256(EMBED_VERSION + texto)` + id del modelo (`ollama:bge-m3`,
+  `openai:text-embedding-3-small`): el mismo texto no se embebe dos veces (renombres, otros commits).
+- `EMBED_VERSION` (subirla si cambia el texto que se embebe o el post-proceso) y `CHUNKER_VERSION` se
+  guardan; el id del modelo va con cada vector, así nunca se mezclan vectores de modelos distintos.
+- Retomable: primero se escriben los chunks + FTS (una transacción), después se embebe por lotes y cada lote
+  se guarda al terminar. Si se corta, la próxima corrida solo embebe lo que falta.
+- La lectura identifica el snapshot por una huella de los archivos del índice (path + hash): si el índice
+  cambió y no se volvió a embeber, la tool lo dice y qué comando correr (nunca embebe sola).
+- Comandos: `codegraph embed <repo>` (escribe, como `index`) y `codegraph search <repo> "<consulta>"` (lee).
+
+---
+
+## Fase 11, paso 2: lo implementado y lo medido
+
+### Qué quedó (código, todo en `fase-11`)
+- `packages/core/src/semantic/`: `chunks.ts` (chunker), `keywords.ts` (texto y consulta de BM25), `fusion.ts`
+  (vecinos por fuerza bruta + RRF), `embedRepo.ts` (escribe: chunks + FTS + vectores, incremental y
+  retomable), `search.ts` (lee: abre el índice semántico y busca), `types.ts` (`EmbeddingProvider`,
+  `VectorStore`, `Chunk`…). `store/sqlite/vectorStore.ts`: el `VectorStore` en SQLite.
+- `packages/core/src/tools/searchSemantic.ts`: `code_search_semantic`, registrada en `OPTIONAL_TOOLS` (no
+  en `TOOLS`): la configuración base del agente y su prompt quedan iguales byte a byte.
+- `packages/embeddings` (`@codegraph/embeddings`): `ollamaEmbedder`, `openaiEmbedder` (con reintentos),
+  `hashEmbedder` (falso, para tests), `embedderFromId` (reconstruye el proveedor de vectores guardados).
+- CLI: `codegraph embed <repo>` y `codegraph search <repo> "<consulta>"`; eval: `--tools …,search_semantic`,
+  `--semantic-mode`, `--embed-model`, `eval prepare --embed <modelo>`.
+- Tests sin APIs: 15 en core (chunker, BM25, RRF, embebido incremental/retomable, desactualizado, tool),
+  6 en embeddings (con `fetch` falso). `pnpm typecheck` y `pnpm test` en verde.
+
+### D11.5 Modelo de embeddings (medido)
+| modelo | dónde | Saleor: tiempo inicial | tokens | costo | tamaño de vectores | consulta (embeber) |
+|---|---|---|---|---|---|---|
+| `ollama:bge-m3` (1024 dims, multilingüe) | local, RTX 4060 | 634 s | 2,62 M | 0 | ~54 MB | ~0,5 s |
+| `ollama:nomic-embed-text` (768, inglés) | local | 373 s | 2,45 M | 0 | ~41 MB | ~0,3 s |
+| `openai:text-embedding-3-small` (1536) | API | 279 s | 1,87 M | **US$ 0,0375** | ~104 MB | ~0,6–0,9 s |
+
+Recall de recuperación sin LLM (script aparte, no commiteado): por cada caso dev con ubicaciones (7), la
+pregunta tal cual como consulta, ¿qué fracción de las ubicaciones esperadas aparece en el top 10?
+
+| modelo | modo | idioma | recall@10 | hit@10 | MRR |
+|---|---|---|---|---|---|
+| bge-m3 | híbrido | es | 0,08 | 0,29 | 0,05 |
+| bge-m3 | híbrido | en | 0,04 | 0,14 | 0,02 |
+| nomic | híbrido | es | 0,05 | 0,14 | 0,04 |
+| nomic | semántico | en | 0,05 | 0,14 | 0,02 |
+| **openai small** | **híbrido** | **es** | **0,20** | **0,43** | 0,08 |
+| openai small | híbrido | en | 0,15 | 0,43 | 0,10 |
+| openai small | semántico | es / en | 0,11 | 0,29 | 0,11 / 0,14 |
+| (cualquiera) | BM25 | es / en | 0,05 / 0,04 | 0,14 | 0,07 / 0,01 |
+
+- **Decisión**: la eval usa `openai:text-embedding-3-small` (2–4× más recall que los locales con la
+  pregunta literal, US$ 0,05 en total para los 5 repos). `codegraph embed` sigue usando Ollama por defecto
+  (gratis y privado: no le mando tu código a nadie sin que lo pidas); se elige con `--provider`.
+- Ojo: con la pregunta literal todo recupera poco. Con consultas "tipo código" los dos locales encuentran lo
+  correcto ("sort stocks by warehouse sorting order in the channel" → nomic pone `sort_stocks` 1º). El
+  agente escribe sus propias consultas, así que este recall es una cota pesimista.
+- **Revisar**: `qwen3-embedding:0.6b` (el mejor modelo chico para código y multilingüe) pide un Ollama más
+  nuevo que tu 0.9.2. No actualicé Ollama (es instalar software): si lo actualizás, vale la pena medirlo con
+  el mismo script.
+
+### D11.6 Vectores: SQLite + fuerza bruta alcanza
+- Saleor (13.151 chunks): buscar entre todos los vectores **34–100 ms** (1024–1536 dims), cargarlos a
+  memoria al abrir **0,5–1,1 s** (una vez por sesión), BM25 **25–50 ms**. La base semántica de Saleor con los
+  tres modelos pesa 234 MB (77 MB con uno solo). No hace falta índice aproximado ni otra base.
+- Las extensiones vectoriales no son opción (`OMIT_LOAD_EXTENSION` en `node-sqlite3-wasm`); LanceDB no hizo
+  falta.
+- Limitación (la misma que el índice): mientras `codegraph embed` escribe, otro proceso que lee la misma base
+  puede fallar ("disk I/O error"). Agregué reintentos al abrir; no se puede leer y escribir a la vez de verdad
+  hasta pasar a `node:sqlite` (Node 24).
+
+### D11.7 Chunks de Saleor
+- 1.293 archivos con chunks (salteados: 1.920 de tests, 1.476 generados —migraciones—, 1 grande), 13.151
+  chunks, 9,1 M caracteres. Chunkear y leer los archivos: 0,2–0,4 s.
+
+### D11.8 Tiempos de embebido inicial e incremental
+- Inicial en Saleor: ver la tabla de D11.5 (279 s con OpenAI, 373–634 s local).
+- Sin cambios (segunda corrida en Saleor): **13,9 s** (lee los 1.293 archivos, verifica hashes; 0 vectores).
+- Incremental real (copia de express, agregué una función a `lib/utils.js`, `index` + `embed`): **0,8 s**,
+  2 chunks embebidos (la función nueva y el chunk de nivel superior que cambió), 197 del caché.
+
+### D11.9 `codegraph search` sobre Saleor: 3 consultas vagas (modo híbrido, OpenAI)
+```
+"qué pasa con los pedidos que nadie pagó" · modo hybrid · openai:text-embedding-3-small
+
+ 1. saleor/core/languages.py:601-660  código de nivel superior [parte 13/16]   bm25 #1 · score 0.0164
+ 2. saleor/plugins/webhook/plugin.py:934-953  WebhookPlugin.order_paid (method)   sem #1 · score 0.0164
+ 3. saleor/core/languages.py:451-510  código de nivel superior [parte 10/16]   bm25 #2 · score 0.0161
+ 4. saleor/order/actions.py:1054-1063  clean_mark_order_as_paid (function)   sem #2 · score 0.0161
+ 5. docs/adr/0002-assignment-survives-user-deletion.md:1-7  contenido   bm25 #3 · score 0.0159
+
+Chunks: 13.151 · resultados distintos: 54 · consulta BM25: "qué" OR "qu" OR "pasa" OR "con" OR "los" OR "pedidos" OR "que" OR "nadie" OR "…
+Tiempos: abrir (chunks + vectores a memoria) 1.11 s · embeber la consulta 736 ms · vectores 100 ms · BM25 24 ms · búsqueda total 863 ms
+
+"how does the store avoid selling more items than it has" · modo hybrid · openai:text-embedding-3-small
+
+ 1. saleor/warehouse/availability.py:222-239  _check_quantity_limits (function)   sem #24 · bm25 #2 · score 0.0280
+ 2. saleor/graphql/checkout/mutations/checkout_create_from_order.py:198-226  CheckoutCreateFromOrder.handle_variants_exceeding_quantity_limit (method)   sem #20 · bm25 #22 · score 0.0247
+ 3. saleor/graphql/app/mutations/app_problem_dismiss.py:252-263  AppProblemDismiss._validate_items_limit (method)   sem #96 · bm25 #1 · score 0.0164
+ 4. saleor/warehouse/management.py:651-702  _decrease_stocks_quantity (function)   sem #1 · score 0.0164
+ 5. saleor/warehouse/management.py:190-240  allocate_stocks (function) [parte 3/3]   sem #2 · score 0.0161
+
+Chunks: 13.151 · resultados distintos: 95 · consulta BM25: "store" OR "avoid" OR "selling" OR "more" OR "items" OR "than"
+Tiempos: abrir (chunks + vectores a memoria) 1.04 s · embeber la consulta 666 ms · vectores 67 ms · BM25 40 ms · búsqueda total 775 ms
+
+"where are customers notified by email" · modo hybrid · openai:text-embedding-3-small
+
+ 1. saleor/order/notifications.py:454-471  send_order_confirmed (function)   sem #7 · bm25 #2 · score 0.0311
+ 2. saleor/graphql/webhook/subscription_types.py:1584-1587  FulfillmentApproved.resolve_notify_customer (method)   sem #1 · bm25 #10 · score 0.0307
+ 3. saleor/graphql/webhook/subscription_types.py:1547-1550  FulfillmentCreated.resolve_notify_customer (method)   sem #2 · bm25 #9 · score 0.0306
+ 4. saleor/plugins/user_email/notify_events.py:174-195  send_account_set_customer_password (function)   sem #21 · bm25 #3 · score 0.0282
+ 5. saleor/plugins/user_email/plugin.py:392-412  UserEmailPlugin.notify (method)   sem #6 · bm25 #28 · score 0.0265
+
+Chunks: 13.151 · resultados distintos: 88 · consulta BM25: "customers" OR "notified" OR "email"
+Tiempos: abrir (chunks + vectores a memoria) 1.03 s · embeber la consulta 916 ms · vectores 104 ms · BM25 52 ms · búsqueda total 1.08 s
+
+```
+- Lectura: en inglés funciona bien (stock: `allocate_stocks` y `_decrease_stocks_quantity` arriba por la
+  parte semántica; mails: `send_order_confirmed`, `UserEmailPlugin.notify`). En español, la parte BM25 mete
+  ruido (matchea palabras en español de `core/languages.py`) y además separa mal las palabras con tilde
+  ("qué" → "qu"). **Mejora pendiente** (no la hice para no cambiar el comportamiento a mitad de las
+  corridas): stopwords en español y no partir palabras no ASCII en `queryTerms`.
+
+---
+
+## Fase 11, paso 3: eval con `code_search_semantic`
+
+Todas en Flex, juez gpt-5.6-luna, 3 repeticiones, embeddings `openai:text-embedding-3-small`. Δ = con la
+tool − sin ella, con IC 95% (bootstrap jerárquico); "*" = más allá del ruido. **Corrección y hechos:
+[provisorios: juez sin calibrar]**. Ubicaciones, uso de tools, tokens y costo salen del transcript: valen.
+
+### Dev nuevo (8 casos, Saleor + jsoup)
+| corrida (`2026-10-25T…`) | modelo | modo | usos de la tool / resp. | corrección | Δ corrección | tocadas | entrada total | costo agente |
+|---|---|---|---|---|---|---|---|---|
+| 14-22-sem-base-luna | luna | (sin tool) | — | 0,75 | — | 0,90 | 103k | 1,49 mUS$ |
+| 15-24-sem-luna-hybrid | luna | híbrido | 1,2 | 0,79 | +0,04 (−0,06 a +0,15) | 0,88 | 78k (−25%*) | 1,24 (−17%*) |
+| 18-32-sem-luna-semonly | luna | semántico | 1,3 | 0,77 | +0,02 (−0,04 a +0,10) | 0,81 (−0,09, IC toca 0) | 81k (−22%*) | 1,16 (−22%*) |
+| 18-33-sem-luna-bm25 | luna | BM25 | 1,3 | 0,75 | +0,00 (−0,10 a +0,13) | 0,90 | 90k (−13%) | 1,32 (−12%) |
+| 14-22-sem-base-nano | nano | (sin tool) | — | 0,35 | — | 0,39 | 115k | 1,42 |
+| 15-24-sem-nano-hybrid | nano | híbrido | 0,3 | 0,44 | +0,08 (−0,08 a +0,25) | 0,46 | 122k | 1,51 |
+| 15-39-sem-nano-semonly | nano | semántico | **0,0** | 0,42 | +0,06 (−0,13 a +0,29) | 0,49 | 119k | 1,61 |
+| 15-39-sem-nano-bm25 | nano | BM25 | **0,0** | 0,31 | −0,04 (−0,25 a +0,15) | 0,37 | 121k | 1,60 |
+
+### Dev viejo (20 casos de la fase 10)
+| corrida | modelo | usos / resp. | corrección | Δ | tocadas | costo agente |
+|---|---|---|---|---|---|---|
+| 2026-10-23T02-27-base → 2026-10-25T15-34-olddev-luna-hybrid | luna | 0,2 | 0,93 → 0,90 | −0,02 (−0,10 a +0,05) | 0,93 → 0,93 | 0,61 → 0,60 |
+| 2026-10-23T03-22-nano → 2026-10-25T15-34-olddev-nano-hybrid | nano | 0,0 | 0,71 → 0,73 | +0,02 (−0,06 a +0,11) | 0,85 → 0,82 | 1,03 → 1,01 |
+
+### Holdout
+- **No lo corrí**: tu regla era confirmarlo solo si la semántica ganaba en dev más allá del ruido, y no pasó
+  en ninguna configuración. El holdout sigue congelado y sin mirar (sirve para una prueba futura).
+
+### Conclusiones
+**Lo sólido (del transcript):**
+1. **Nano no usa la tool**: 0,3 llamadas por respuesta en híbrido y **0,0** en las otras dos ablaciones y en
+   el dev viejo. La tool es la misma para el modelo en los tres modos (el modo no se ve), así que las tres
+   corridas de nano son, en la práctica, "la base + una tool que ignora": su dispersión (−0,04 a +0,08) es el
+   piso de ruido de nano con 8 casos, no un efecto. Para nano la fase 11 no aporta nada mientras no la use.
+2. **Luna sí la usa** (1,2–1,3 veces por respuesta en Saleor; 0,2 en el dev viejo, donde grep alcanza) y con
+   vectores (híbrido o semántico) **baja los tokens de entrada 22–25% y el costo del agente 17–22% más allá
+   del ruido** en el dataset difícil: encuentra el código con menos lecturas. Con BM25 solo, la baja (−12%)
+   queda dentro del ruido.
+3. En los repos chicos del dev viejo la tool casi no se usa y no cambia nada (ni costo ni ubicaciones).
+4. No encontré daño: ninguna corrida empeoró un caso más allá del ruido, ninguna afirmación prohibida nueva
+   con luna (el control de ausencia de puntos de fidelidad dio 1,00 en todas).
+
+**Lo provisorio (depende del juez):**
+- Ninguna diferencia de corrección sale del ruido. Luna híbrido +0,04, semántico +0,02, BM25 0,00. Con 8
+  casos los intervalos miden ±0,1: "no aporta en corrección" quiere decir "no aporta más de ~0,1 acá".
+- La pregunta de la fase ("¿la búsqueda semántica ayuda a encontrar el código cuando el vocabulario no
+  coincide?") tiene una respuesta honesta y aburrida: con luna, el agente ya encontraba el 90% de las
+  ubicaciones sin la tool (con grep, find_symbol y el mapa, probando sinónimos); la tool no sube eso, pero
+  le ahorra vueltas.
+
+**Recomendación:**
+- **La tool queda**, opcional (fuera de `TOOLS`, como está), en **modo híbrido** (el mejor punto de luna
+  en corrección y uno de los dos con ahorro de costo más allá del ruido; el semántico solo ahorra parecido
+  pero toca menos ubicaciones, −0,09 al borde del ruido). En el servidor MCP aparece sola cuando el repo
+  tiene vectores: ahí sí conviene (el cliente suele ser un modelo grande, como luna).
+- **No la pondría en la configuración base del agente todavía**: el ahorro (−17%) es real pero medido en 8
+  casos de un solo repo grande, y en los repos chicos no cambia nada. Primero: calibrar el juez y ampliar el
+  dataset difícil (≥ 20 casos, 2–3 repos grandes).
+- **Reranking: no merece una prueba ahora.** El cuello de botella no es el orden de los resultados: luna ya
+  toca el 90% sin la tool y nano no la llama. Un reranker (otro modelo por consulta, más latencia y costo)
+  solo tendría sentido si un dataset más grande mostrara casos donde la tool se usa y el resultado correcto
+  queda abajo del top 8. Lo que sí probaría antes: que nano la use (guía en el prompt) y la mejora de BM25 en
+  español (D11.9).
