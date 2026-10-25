@@ -93,7 +93,7 @@ type RunCliOptions = {
 };
 
 /** Embedding model of code_search_semantic in the eval when none is given (see DECISIONES-PENDIENTES.md). */
-const DEFAULT_EVAL_EMBED_MODEL = "ollama:bge-m3";
+const DEFAULT_EVAL_EMBED_MODEL = "openai:text-embedding-3-small";
 
 export function registerEvalCommands(program: Command): void {
   const evalCmd = program.command("eval").description("Mide qué tan bien responde el agente sobre un dataset de preguntas con su verdad de referencia (fase 10)");
