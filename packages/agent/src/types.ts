@@ -83,11 +83,18 @@ export type AskOptions = {
   model?: string;
   /** Options of the Ollama adapter (host, context window). */
   ollama?: { host?: string; numCtx?: number };
+  /** OpenAI only: "flex" requests the Flex tier (half the price, slower). Ignored when `client` is given. */
+  serviceTier?: "flex";
   /** Default `DEFAULT_EFFORT` (sent only to models known to support effort, unless given explicitly). */
   effort?: Effort;
   /** Files or symbols the question is about: the preloaded map is personalized towards them. */
   focus?: readonly string[];
-  /** Size of the preloaded repo map. Default `DEFAULT_ASK_MAP_TOKENS[provider]`. */
+  /**
+   * Only these tools (names from the registry, e.g. ["code_grep", "code_read_file"]); the system
+   * prompt then mentions only them. Default: all of them. The eval uses it for ablations.
+   */
+  tools?: readonly string[];
+  /** Size of the preloaded repo map; 0 = no map at all. Default `DEFAULT_ASK_MAP_TOKENS[provider]`. */
   mapTokens?: number;
   limits?: Partial<AskLimits>;
   /** Progress, as it happens: tool calls and results, text, usage, limits. */
@@ -213,6 +220,8 @@ export type TurnRecord = {
   thinkingBlocks: number;
   toolUseIds: string[];
   usage: TokenUsage;
+  /** The tier that served the request, as the provider reports it ("default", "flex", "standard"…); priced by it. */
+  serviceTier: string | null;
   /** Old tool results the server cleared before this request (context editing). */
   clearedToolUses: number;
   clearedInputTokens: number;
@@ -267,7 +276,7 @@ export type AskResult = {
  */
 export class AskError extends Error {
   constructor(
-    readonly code: "no-index" | "missing-api-key" | "provider-unavailable" | "bad-focus" | "api" | "aborted",
+    readonly code: "no-index" | "missing-api-key" | "provider-unavailable" | "bad-focus" | "bad-tools" | "api" | "aborted",
     message: string,
     readonly details: { status?: number; transcript?: Transcript; transcriptPath?: string | null; cause?: unknown } = {},
   ) {

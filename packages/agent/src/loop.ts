@@ -41,6 +41,8 @@ import {
   resolveFocus,
   runTool,
   toolDefinitions,
+  TOOLS,
+  type ToolResult,
   type RankFocus,
 } from "@codegraph/core";
 import { validateCitations } from "./citations.ts";
@@ -48,7 +50,7 @@ import { anthropicClient, describeApiError, isAbort } from "./client.ts";
 import { ollamaClient } from "./ollama.ts";
 import { openaiClient } from "./openai.ts";
 import { modelFeatures, PRICES_AS_OF, requestCost } from "./models.ts";
-import { citationRepairNotice, firstMessage, limitNotice, repositoryBlock, SYSTEM_PROMPT } from "./prompt.ts";
+import { citationRepairNotice, firstMessage, limitNotice, repositoryBlock, systemPrompt } from "./prompt.ts";
 import { defaultTranscriptDir, definitionsHash, saveTranscript, transcriptId } from "./transcript.ts";
 import {
   AskError,
@@ -95,7 +97,7 @@ const CLEAR_OLD_TOOL_RESULTS = {
  * Size cap of each tool result with a local model (instead of the tools' own 4,000): with an
  * 8k window, a 4,000-token result would leave room for almost nothing else.
  */
-const LOCAL_TOOL_RESPONSE_TOKENS = 1500;
+export const LOCAL_TOOL_RESPONSE_TOKENS = 1500;
 const CONTEXT_EDITING_BETA = "context-management-2025-06-27";
 const SERVER_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 /** How errors name each provider (the run may fail on any of them, not only Anthropic). */
@@ -115,6 +117,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
   const effort = options.effort ?? (features.effort ? DEFAULT_EFFORT : null);
   const limits = { ...DEFAULT_ASK_LIMITS, ...options.limits };
   const mapTokens = options.mapTokens ?? DEFAULT_ASK_MAP_TOKENS[provider];
+  const toolNames = selectTools(options.tools);
   const emit = (event: AskEvent) => options.onEvent?.(event);
   // A local model has a small window: its tool results are capped lower so a few of them fit.
   const ctx =
@@ -148,14 +151,17 @@ export async function askRepo(repo: string, question: string, options: AskOption
         throw new AskError("bad-focus", `--focus ${item}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    let mapText: string;
+    // mapTokens 0: no preloaded map at all (not an empty one): the eval's "does the map help?" ablation.
+    let mapText: string | null = null;
     try {
-      mapText = (await buildRepoMap(index.reader, { tokens: mapTokens, focus, countTokens: ctx.countTokens })).text;
+      if (mapTokens > 0) mapText = (await buildRepoMap(index.reader, { tokens: mapTokens, focus, countTokens: ctx.countTokens })).text;
     } catch (err) {
       if (err instanceof RankVersionError) throw new AskError("no-index", err.message, { cause: err });
       throw err;
     }
-    const definitions = toolDefinitions();
+    const allowed = new Set(toolNames);
+    const definitions = toolDefinitions().filter((d) => allowed.has(d.name));
+    const prompt = systemPrompt({ tools: toolNames, map: mapText !== null });
     const tools: Anthropic.Beta.Messages.BetaTool[] = definitions.map((d) => ({
       name: d.name,
       description: d.description,
@@ -165,7 +171,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
     }));
     // Cache breakpoints are Anthropic's; a local server just reuses the KV cache of an unchanged prefix.
     const system: Anthropic.Beta.Messages.BetaTextBlockParam[] = [
-      { type: "text", text: SYSTEM_PROMPT, ...(anthropic ? { cache_control: { type: "ephemeral" as const } } : {}) },
+      { type: "text", text: prompt, ...(anthropic ? { cache_control: { type: "ephemeral" as const } } : {}) },
     ];
     const repository = repositoryBlock({ repoId: index.repo.repoId, commit: index.commit, mapText, focus: options.focus ?? [] });
     const messages: BetaMessageParam[] = [firstMessage(repository, question, { cache: anthropic })];
@@ -281,7 +287,8 @@ export async function askRepo(repo: string, question: string, options: AskOption
             return { type: "tool_result", tool_use_id: use.id, content: skipReason, is_error: true };
           }
           emit({ type: "tool_call", turn, id: use.id, name: use.name, input: use.input });
-          const result = await runTool(ctx, use.name, use.input);
+          // A tool left out of this run (a subset) is refused like an unknown one: runTool would run it.
+          const result = allowed.has(use.name) ? await runTool(ctx, use.name, use.input) : unavailableTool(use.name, toolNames);
           const call: ToolCallRecord = {
             turn,
             id: use.id,
@@ -351,7 +358,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
     }
 
     // ---- 6. cost, transcript ----
-    const costs = turns.map((t) => requestCost(provider, t.model, t.usage));
+    const costs = turns.map((t) => requestCost(provider, t.model, t.usage, t.serviceTier));
     const unknownPrice = costs.some((c) => c === null);
     const transcript: Transcript = {
       schemaVersion: 1,
@@ -365,9 +372,9 @@ export async function askRepo(repo: string, question: string, options: AskOption
       model,
       effort,
       limits,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: prompt,
       tools: { names: definitions.map((d) => d.name), definitionsHash: definitionsHash(definitions) },
-      context: { mapTokens, mapText, focus: [...(options.focus ?? [])] },
+      context: { mapTokens, mapText: mapText ?? "", focus: [...(options.focus ?? [])] },
       turns,
       toolCalls,
       answer,
@@ -377,7 +384,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
       cost: {
         usd: unknownPrice ? null : costs.reduce<number>((sum, c) => sum + (c ?? 0), 0),
         pricesAsOf: PRICES_AS_OF[provider],
-        note: unknownPrice ? `no price table for ${[...new Set(turns.filter((t) => requestCost(provider, t.model, t.usage) === null).map((t) => t.model))].join(", ")}` : null,
+        note: unknownPrice ? `no price table for ${[...new Set(turns.filter((t) => requestCost(provider, t.model, t.usage, t.serviceTier) === null).map((t) => t.model))].join(", ")}` : null,
       },
       stop: stop ?? { reason: "error", detail: "the loop ended without a stop reason" },
       errors,
@@ -408,6 +415,25 @@ export async function askRepo(repo: string, question: string, options: AskOption
   } finally {
     if (ownsContext) await ctx.close();
   }
+}
+
+/**
+ * The tools of a run: all of them by default, or the subset in `options.tools` (the eval's
+ * ablations, e.g. only code_grep + code_read_file), in registry order. An unknown name is an error
+ * before anything runs, with the valid names.
+ */
+function selectTools(requested: readonly string[] | undefined): string[] {
+  const all = TOOLS.map((t) => t.name);
+  if (requested === undefined) return all;
+  const unknown = requested.filter((name) => !all.includes(name));
+  if (unknown.length > 0) throw new AskError("bad-tools", `Tools desconocidas: ${unknown.join(", ")}. Las que hay: ${all.join(", ")}.`);
+  if (requested.length === 0) throw new AskError("bad-tools", "Hace falta al menos una tool.");
+  return all.filter((name) => requested.includes(name));
+}
+
+/** The result for a call to a tool this run does not have (as runTool answers an unknown tool). */
+function unavailableTool(name: string, available: readonly string[]): ToolResult {
+  return { tool: name, text: `Error: there is no tool "${name}" in this session. Available tools: ${available.join(", ")}.`, isError: true, truncated: false, tokens: 0, ms: 0 };
 }
 
 /** Stop reasons that come with an answer worth repairing (a refusal or a cut-off answer is left as is). */
@@ -448,7 +474,7 @@ function repairRoom(reason: AskStopReason, turns: readonly TurnRecord[], totals:
 
 /** The `ModelClient` of a provider, configured from the options. */
 function clientFor(provider: Provider, options: AskOptions): ModelClient {
-  if (provider === "openai") return openaiClient();
+  if (provider === "openai") return openaiClient(options.serviceTier ? { serviceTier: options.serviceTier } : {});
   if (provider === "anthropic") return anthropicClient();
   // With Ollama, effort "low" turns the model's thinking off (faster; a local model thinks slowly).
   return ollamaClient({ ...options.ollama, ...(options.effort === "low" ? { think: false } : {}) });
@@ -515,6 +541,7 @@ function turnRecord(turn: number, final: boolean, response: BetaMessage, usage: 
     thinkingBlocks: response.content.filter((b) => b.type === "thinking" || b.type === "redacted_thinking").length,
     toolUseIds: response.content.filter((b) => b.type === "tool_use").map((b) => (b as Anthropic.Beta.Messages.BetaToolUseBlock).id),
     usage,
+    serviceTier: (response.usage as { service_tier?: string | null }).service_tier ?? null,
     clearedToolUses: cleared.reduce((sum, e) => sum + ("cleared_tool_uses" in e ? e.cleared_tool_uses : 0), 0),
     clearedInputTokens: cleared.reduce((sum, e) => sum + ("cleared_input_tokens" in e ? e.cleared_input_tokens : 0), 0),
     ms: Math.round(ms),

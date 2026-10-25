@@ -206,7 +206,19 @@ describe("el loop", () => {
     expect(lastMessage(client.requests[1]!.messages)).toMatchObject({ role: "system" });
     // gpt-6-luna: $0.10 input, $0.01 cached input, $0.50 output per million.
     expect(result.costUsd).toBeCloseTo((1500 * 0.1 + 3000 * 0.01 + 500 * 0.5) / 1e6, 12);
-    expect(result.transcript).toMatchObject({ provider: "openai", context: { mapTokens: 2048 }, cost: { pricesAsOf: "2026-10-19" } });
+    expect(result.transcript).toMatchObject({ provider: "openai", context: { mapTokens: 2048 }, cost: { pricesAsOf: "2026-10-21" } });
+  });
+
+  it("OpenAI en Flex: cada turno guarda el nivel que lo atendió y el costo usa esas tarifas", async () => {
+    const flex = <T extends { usage: unknown }>(m: T): T => (Object.assign(m.usage as object, { service_tier: "flex" }), m);
+    const client = new FakeClient([
+      flex(reply([toolUse("code_get_symbol", { symbol: "helper" })], { model: "gpt-6-luna", usage: { input: 1000, output: 400, cacheRead: 3000 } })),
+      flex(reply([text("ok (src/core.ts:2)")], { model: "gpt-6-luna", usage: { input: 500, output: 100 } })),
+    ]);
+    const result = await askRepo(repoDir, "What does helper do?", { client, toolContext: ctx, transcriptDir });
+    expect(result.transcript.turns.map((t) => t.serviceTier)).toEqual(["flex", "flex"]);
+    // gpt-6-luna on Flex: half of $0.10 input, $0.01 cached input, $0.50 output per million.
+    expect(result.costUsd).toBeCloseTo((1500 * 0.05 + 3000 * 0.005 + 500 * 0.25) / 1e6, 12);
   });
 
   it("emite los eventos en orden: start, turnos, llamadas, resultados, done", async () => {
@@ -354,6 +366,45 @@ describe("citas: si faltan o casi todas son inválidas, se pide reescribir la re
     expect(result).toMatchObject({ answer: "Sin citas.", stop: { reason: "answered" } });
     expect(result.transcript.errors).toEqual([{ turn: 3, message: expect.stringContaining("529"), status: 529 }]);
     expect(result.transcript.citationRepair).toMatchObject({ turn: 3, after: null, kept: "original", note: "the rewrite request failed" });
+  });
+});
+
+describe("ablaciones (fase 10): subconjunto de tools y sin mapa", () => {
+  it("solo grep + read_file: el pedido lleva solo esas tools y el prompt solo las nombra; pedir otra es un error", async () => {
+    const client = new FakeClient([
+      reply([toolUse("code_get_symbol", { symbol: "helper" }, "g1"), toolUse("code_grep", { pattern: "helper(" }, "g2")]),
+      reply([text("helper suma uno (src/core.ts:2-4).")]),
+    ]);
+    const result = await ask(client, { tools: ["code_read_file", "code_grep"] });
+    const first = client.requests[0]!;
+    // Registry order, whatever order they were asked in.
+    expect(first.tools?.map((t) => (t as { name: string }).name)).toEqual(["code_read_file", "code_grep"]);
+    const system = String((first.system as { text: string }[])[0]?.text);
+    expect(system).toContain("any text in the files, definition names included → code_grep");
+    expect(system).not.toContain("code_get_symbol");
+    expect(system).not.toContain("code_references");
+    const [refused, ran] = blocks(lastMessage(client.requests[1]!.messages));
+    expect(refused).toMatchObject({ tool_use_id: "g1", is_error: true, content: expect.stringContaining('there is no tool "code_get_symbol"') });
+    expect(ran).not.toHaveProperty("is_error");
+    expect(result.transcript.tools.names).toEqual(["code_read_file", "code_grep"]);
+    expect(result.transcript.systemPrompt).toBe(system);
+  });
+
+  it("mapTokens 0: el primer mensaje no trae <repo_map> y el prompt no habla del mapa", async () => {
+    const client = new FakeClient([reply([text("No lo sé.")])]);
+    const result = await ask(client, { mapTokens: 0 });
+    const request = client.requests[0]!;
+    const repoBlock = String(blocks(request.messages[0]!)[0]?.text);
+    expect(repoBlock).toMatch(/^<repository id="local:[^"]+" commit="[^"]*">\n<\/repository>$/);
+    const system = String((request.system as { text: string }[])[0]?.text);
+    expect(system).not.toContain("map");
+    expect(result.transcript.context).toMatchObject({ mapTokens: 0, mapText: "" });
+  });
+
+  it("una tool que no existe es un error antes de llamar al modelo", async () => {
+    const client = new FakeClient([]);
+    await expect(ask(client, { tools: ["code_grep", "code_magic"] })).rejects.toMatchObject({ code: "bad-tools", message: expect.stringContaining("code_magic") });
+    expect(client.calls).toBe(0);
   });
 });
 

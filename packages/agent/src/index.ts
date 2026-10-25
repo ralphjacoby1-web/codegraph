@@ -5,14 +5,14 @@
  * `core` never depends on an LLM; this package does (the Anthropic SDK), and adapters (CLI, a chat
  * platform, the eval of phase 10) use it through `askRepo`.
  */
-export { askRepo } from "./loop.ts";
+export { askRepo, LOCAL_TOOL_RESPONSE_TOKENS } from "./loop.ts";
 export { anthropicClient, type AnthropicClientOptions } from "./client.ts";
 export { DEFAULT_NUM_CTX, DEFAULT_OLLAMA_HOST, ollamaClient, type OllamaClientOptions } from "./ollama.ts";
 export { describeOpenAIError, openaiClient, type OpenAIClientOptions } from "./openai.ts";
 export { extractCitations, validateCitations } from "./citations.ts";
 export { modelFeatures, PRICES_AS_OF, requestCost, type ModelFeatures } from "./models.ts";
-export { limitNotice, repositoryBlock, SYSTEM_PROMPT } from "./prompt.ts";
-export { defaultTranscriptDir, saveTranscript } from "./transcript.ts";
+export { limitNotice, repositoryBlock, SYSTEM_PROMPT, systemPrompt } from "./prompt.ts";
+export { defaultTranscriptDir, definitionsHash, saveTranscript } from "./transcript.ts";
 export {
   AskError,
   DEFAULT_ASK_LIMITS,

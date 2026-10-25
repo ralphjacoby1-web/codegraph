@@ -25,6 +25,13 @@
  *   `function_call` item                    →  `tool_use` block (`id` = `call_id`, arguments parsed)
  *   `incomplete: max_output_tokens`         →  stop reason `max_tokens`
  *   usage                                   →  input (uncached), cache reads (`cached_tokens`), output
+ *   `service_tier` of the response          →  `usage.service_tier` (what the request is priced by)
+ *
+ * Flex (`serviceTier: "flex"`): the same model at half the price, slower, and sometimes without
+ * capacity ("Flex processing is temporarily unavailable", not charged). With it the SDK retries more
+ * and waits longer before timing out; on top of that, a request Flex could not take is retried here
+ * with growing waits and, if it still cannot, sent once on the standard tier (`flexFallback`), as
+ * OpenAI's Flex guide suggests. Each request is priced by the tier that actually served it.
  *
  * Prompt caching is automatic at OpenAI (no breakpoints, no write cost); `prompt_cache_key` routes
  * requests that share the same prefix (same tools, system prompt and repository map) to the same
@@ -41,14 +48,60 @@ type InputItem = OpenAI.Responses.ResponseInputItem;
 export type OpenAIClientOptions = {
   /** Default: the OPENAI_API_KEY environment variable (or the .env loaded by the CLI). */
   apiKey?: string;
-  /** SDK retries for rate limits, overload and network errors. Default 2. */
+  /** SDK retries for rate limits, overload and network errors. Default 2 (6 with Flex). */
   maxRetries?: number;
+  /** "flex": request OpenAI's Flex tier (half price, slower). Default: the project's standard tier. */
+  serviceTier?: "flex";
+  /**
+   * Waits before retrying a request Flex could not take ("Flex processing is temporarily
+   * unavailable"). Default 5, 10, 20 and 40 s. Tests pass zeros.
+   */
+  flexBackoffMs?: readonly number[];
+  /**
+   * After those retries, send that one request on the standard tier (priced as standard) instead of
+   * failing. Default true: a run should not lose a question because Flex had no capacity.
+   */
+  flexFallback?: boolean;
   /**
    * Sends one request and returns the complete response, reporting text deltas. Default: the
    * SDK's streaming call. Tests replace it to check the translation without calling the API.
    */
   send?: (params: ResponsesParams, options: { onTextDelta?: (delta: string) => void; signal?: AbortSignal }) => Promise<OpenAIResponse>;
 };
+
+/**
+ * Flex without capacity. It can come as an HTTP 429 (which the SDK already retries) or as an error
+ * event in the middle of the stream, without an HTTP status, which the SDK does not retry — measured
+ * on 2026-10-22: 5 of the first 8 eval answers failed that way. Both are retried here.
+ */
+const FLEX_UNAVAILABLE = /flex processing is temporarily unavailable/i;
+const FLEX_BACKOFF_MS = [5_000, 10_000, 20_000, 40_000];
+
+function isFlexUnavailable(err: unknown): boolean {
+  return err instanceof OpenAI.APIError && (FLEX_UNAVAILABLE.test(err.message) || err.status === 429);
+}
+
+function abortError(): Error {
+  return Object.assign(new Error("aborted"), { name: "AbortError" });
+}
+
+/** Waits `ms`, or rejects as a cancellation as soon as the signal aborts. */
+function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    // The listener goes away when the wait ends too: a run shares one signal across many requests.
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /** Marks a `thinking` block that carries an OpenAI reasoning item (serialized after the marker). */
 const REASONING_CARRIER = "openai-reasoning:";
@@ -62,7 +115,9 @@ export function openaiClient(options: OpenAIClientOptions = {}): ModelClient {
         "(copiá .env.example) o definila como variable de entorno. Se crea en https://platform.openai.com/api-keys",
     );
   }
-  const sdk = options.send ? null : new OpenAI({ apiKey, maxRetries: options.maxRetries ?? 2 });
+  const flex = options.serviceTier === "flex";
+  // Flex can answer 429 "resource unavailable" (not charged) and is slower: more retries, longer timeout.
+  const sdk = options.send ? null : new OpenAI({ apiKey, maxRetries: options.maxRetries ?? (flex ? 6 : 2), ...(flex ? { timeout: 15 * 60 * 1000 } : {}) });
   const send =
     options.send ??
     (async (params, { onTextDelta, signal }) => {
@@ -84,18 +139,36 @@ export function openaiClient(options: OpenAIClientOptions = {}): ModelClient {
     },
 
     async createMessage(request, { onText, signal }) {
-      let response: OpenAIResponse;
-      try {
-        response = await send(toResponsesParams(request), { ...(onText ? { onTextDelta: onText } : {}), ...(signal ? { signal } : {}) });
-      } catch (err) {
-        if (err instanceof OpenAI.APIUserAbortError) throw Object.assign(new Error("aborted"), { name: "AbortError" });
-        if (err instanceof OpenAI.APIError) {
-          const { message, status } = describeOpenAIError(err, request.model);
-          throw new ProviderError(message, status);
+      const base = toResponsesParams(request);
+      const backoff = options.flexBackoffMs ?? FLEX_BACKOFF_MS;
+      // Flex until it fails for lack of capacity past the retries; then (by default) standard for this request.
+      let tier: "flex" | null = flex ? "flex" : null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const params = { ...base, ...(tier ? { service_tier: tier } : {}) };
+          const response = await send(params, { ...(onText ? { onTextDelta: onText } : {}), ...(signal ? { signal } : {}) });
+          return fromResponse(response);
+        } catch (err) {
+          if (err instanceof OpenAI.APIUserAbortError) throw abortError();
+          if (tier === "flex" && isFlexUnavailable(err)) {
+            // The request produced nothing and the conversation did not change: sending it again is safe.
+            const wait = backoff[attempt];
+            if (wait !== undefined) {
+              await sleep(wait, signal);
+              continue;
+            }
+            if (options.flexFallback !== false) {
+              tier = null;
+              continue;
+            }
+          }
+          if (err instanceof OpenAI.APIError) {
+            const { message, status } = describeOpenAIError(err, request.model, { flex });
+            throw new ProviderError(message, status);
+          }
+          throw err;
         }
-        throw err;
       }
-      return fromResponse(response);
     },
   };
 }
@@ -138,8 +211,8 @@ export function toResponsesParams(request: ModelRequest): ResponsesParams {
     model: request.model,
     instructions,
     input,
-    tools,
-    tool_choice: request.tool_choice?.type === "none" ? "none" : "auto",
+    // A request without tools (the eval's judge) sends neither: a tool_choice with no tools is pointless.
+    ...(tools.length > 0 ? { tools, tool_choice: request.tool_choice?.type === "none" ? "none" : "auto" } : {}),
     max_output_tokens: request.max_tokens,
     store: false,
     include: ["reasoning.encrypted_content"],
@@ -192,6 +265,8 @@ export function fromResponse(response: OpenAIResponse): BetaMessage {
       output_tokens: response.usage?.output_tokens ?? 0,
       cache_read_input_tokens: cached,
       cache_creation_input_tokens: 0,
+      // OpenAI's tier ("default", "flex"…) where Anthropic reports its own ("standard"…): the cost depends on it.
+      service_tier: response.service_tier ?? null,
     },
   } as unknown as BetaMessage;
 }
@@ -214,11 +289,14 @@ function cacheKey(instructions: string, request: ModelRequest): string {
 }
 
 /** A readable description of an OpenAI API failure (Spanish, like the rest of the user-facing errors). */
-export function describeOpenAIError(err: unknown, model: string): { message: string; status: number | null } {
+export function describeOpenAIError(err: unknown, model: string, options: { flex?: boolean } = {}): { message: string; status: number | null } {
   if (err instanceof OpenAI.AuthenticationError) return { message: "la API key de OpenAI no es válida (401)", status: 401 };
   if (err instanceof OpenAI.PermissionDeniedError) return { message: `tu cuenta de OpenAI no tiene permiso para usar "${model}" (403)`, status: 403 };
   if (err instanceof OpenAI.NotFoundError) return { message: `el modelo "${model}" no existe o tu cuenta no tiene acceso (404)`, status: 404 };
   if (err instanceof OpenAI.RateLimitError) {
+    if (options.flex) {
+      return { message: "Flex no tuvo capacidad (429) aun después de reintentar; esos intentos no se cobran: probá más tarde o sin Flex", status: 429 };
+    }
     return { message: "límite de uso de OpenAI (429) aun después de reintentar; si la cuenta es nueva, revisá que tenga saldo", status: 429 };
   }
   if (err instanceof OpenAI.BadRequestError) return { message: `OpenAI rechazó el pedido (400): ${err.message}`, status: 400 };

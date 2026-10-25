@@ -124,6 +124,65 @@ describe("openaiClient", () => {
     expect(sent[0]).toMatchObject({ model: "gpt-6-luna", input: [{ role: "user", content: "hi" }] });
   });
 
+  it("con Flex: el pedido lleva service_tier flex y el nivel que contestó queda en el uso", async () => {
+    const sent: { service_tier?: string }[] = [];
+    const client = openaiClient({
+      serviceTier: "flex",
+      send: async (params) => {
+        sent.push(params as { service_tier?: string });
+        return response([{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] }], { service_tier: "flex" });
+      },
+    });
+    const message = await client.createMessage(request([{ role: "user", content: "hi" }]) as ModelRequest, {});
+    expect(sent[0]?.service_tier).toBe("flex");
+    expect((message.usage as { service_tier?: string }).service_tier).toBe("flex");
+    const standard = openaiClient({ send: async (params) => (sent.push(params as { service_tier?: string }), response([])) });
+    await standard.createMessage(request([{ role: "user", content: "hi" }]) as ModelRequest, {});
+    expect(sent[1]).not.toHaveProperty("service_tier");
+    // Without capacity Flex answers 429 (not charged): the message says so.
+    const busy = openaiClient({ serviceTier: "flex", flexBackoffMs: [], flexFallback: false, send: async () => Promise.reject(new OpenAI.RateLimitError(429, { message: "busy" }, "busy", new Headers())) });
+    await expect(busy.createMessage(request([{ role: "user", content: "hi" }]) as ModelRequest, {})).rejects.toThrow(/Flex no tuvo capacidad/);
+  });
+
+  it("Flex sin capacidad (error a mitad del stream, sin status): reintenta y, si sigue, ese pedido va en estándar", async () => {
+    const unavailable = () => new OpenAI.APIError(undefined, undefined, "Flex processing is temporarily unavailable. Please try again later or use standard processing.", undefined);
+    const ok = (tier: string) => response([{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] }], { service_tier: tier });
+    const req = request([{ role: "user", content: "hi" }]) as ModelRequest;
+
+    // Two failures, then Flex has capacity: three sends, all on Flex.
+    const tiers: (string | undefined)[] = [];
+    let failures = 2;
+    const recovers = openaiClient({
+      serviceTier: "flex",
+      flexBackoffMs: [0, 0, 0],
+      send: async (params) => {
+        tiers.push((params as { service_tier?: string }).service_tier);
+        if (failures-- > 0) throw unavailable();
+        return ok("flex");
+      },
+    });
+    expect((await recovers.createMessage(req, {})).usage).toMatchObject({ service_tier: "flex" });
+    expect(tiers).toEqual(["flex", "flex", "flex"]);
+
+    // Never any capacity: after the retries, this one request goes without service_tier (standard).
+    const sent: (string | undefined)[] = [];
+    const fallsBack = openaiClient({
+      serviceTier: "flex",
+      flexBackoffMs: [0, 0],
+      send: async (params) => {
+        sent.push((params as { service_tier?: string }).service_tier);
+        if ((params as { service_tier?: string }).service_tier === "flex") throw unavailable();
+        return ok("default");
+      },
+    });
+    expect((await fallsBack.createMessage(req, {})).usage).toMatchObject({ service_tier: "default" });
+    expect(sent).toEqual(["flex", "flex", "flex", undefined]);
+
+    // Without the fallback the error reaches the caller, readable.
+    const strict = openaiClient({ serviceTier: "flex", flexBackoffMs: [0], flexFallback: false, send: async () => Promise.reject(unavailable()) });
+    await expect(strict.createMessage(req, {})).rejects.toThrow(/Flex processing is temporarily unavailable/);
+  });
+
   it("errores de la API legibles; cancelar se reconoce como cancelación", async () => {
     const failWith = (err: Error) => openaiClient({ send: async () => Promise.reject(err) });
     const req = request([{ role: "user", content: "hi" }]) as ModelRequest;

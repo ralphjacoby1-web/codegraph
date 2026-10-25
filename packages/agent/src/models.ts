@@ -3,8 +3,10 @@
  * prices (to estimate the cost of a run).
  *
  * Prices are per million tokens, checked on `PRICES_AS_OF[provider]`:
- * - OpenAI: https://developers.openai.com/api/docs/pricing (standard tier, prompts up to 272k
- *   tokens). Cached input is cheaper and there is no cache-write charge.
+ * - OpenAI: https://developers.openai.com/api/docs/pricing (prompts up to 272k tokens). Cached
+ *   input is cheaper and there is no cache-write charge. Two tiers: standard, and Flex (half the
+ *   price: same model, slower, sometimes a 429 when there is no capacity, which is not charged;
+ *   requested with `service_tier: "flex"`). A request is priced by the tier its response reports.
  * - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing. Cache writes use the
  *   5-minute TTL (1.25x input), the one this agent uses.
  * - Ollama: local, free.
@@ -30,19 +32,25 @@ type ModelInfo = ModelFeatures & {
   rates: Rates;
   /** A second rate card for long prompts (Haiku 5.5 over 100k tokens). */
   longPrompt?: { overTokens: number; rates: Rates };
+  /** The Flex tier's rates (OpenAI), when the model has one. */
+  flex?: Rates;
 };
 
-export const PRICES_AS_OF: Readonly<Record<Provider, string>> = { openai: "2026-10-19", anthropic: "2026-10-17", ollama: "-" };
+export const PRICES_AS_OF: Readonly<Record<Provider, string>> = { openai: "2026-10-21", anthropic: "2026-10-17", ollama: "-" };
 
 /** Current OpenAI models: all take function tools, reasoning effort and developer messages. */
 const OPENAI = { effort: true, systemMessages: true, serverFallback: false };
 
+/** Flex costs exactly half of standard for every OpenAI model that lists it (checked 2026-10-21). */
+const half = (r: Rates): Rates => ({ input: r.input / 2, output: r.output / 2, cacheWrite: r.cacheWrite / 2, cacheRead: r.cacheRead / 2 });
+const withFlex = (rates: Rates) => ({ ...OPENAI, rates, flex: half(rates) });
+
 const MODELS: Readonly<Record<Exclude<Provider, "ollama">, Readonly<Record<string, ModelInfo>>>> = {
   openai: {
-    "gpt-6-luna": { ...OPENAI, rates: { input: 0.1, output: 0.5, cacheWrite: 0, cacheRead: 0.01 } },
-    "gpt-5.6-luna": { ...OPENAI, rates: { input: 0.2, output: 1.2, cacheWrite: 0, cacheRead: 0.02 } },
-    "gpt-5-nano": { ...OPENAI, rates: { input: 0.05, output: 0.4, cacheWrite: 0, cacheRead: 0.005 } },
-    "gpt-6.1-sol": { ...OPENAI, rates: { input: 2, output: 10, cacheWrite: 0, cacheRead: 0.1 } },
+    "gpt-6-luna": withFlex({ input: 0.1, output: 0.5, cacheWrite: 0, cacheRead: 0.01 }),
+    "gpt-5.6-luna": withFlex({ input: 0.2, output: 1.2, cacheWrite: 0, cacheRead: 0.02 }),
+    "gpt-5-nano": withFlex({ input: 0.05, output: 0.4, cacheWrite: 0, cacheRead: 0.005 }),
+    "gpt-6.1-sol": withFlex({ input: 2, output: 10, cacheWrite: 0, cacheRead: 0.1 }),
     "gpt-6-astra": { ...OPENAI, rates: { input: 10, output: 50, cacheWrite: 0, cacheRead: 1 } },
   },
   anthropic: {
@@ -85,19 +93,22 @@ export function modelFeatures(provider: Provider, model: string): ModelFeatures 
 }
 
 /**
- * Estimated cost in USD of ONE request (the rate card can depend on that request's prompt size):
- * 0 for a local model, null for a model without known prices.
+ * Estimated cost in USD of ONE request (the rate card can depend on that request's prompt size and
+ * on the tier that served it): 0 for a local model, null for a model without known prices. A Flex
+ * response of a model without Flex rates is priced at standard rates (an overestimate, never less).
  */
 export function requestCost(
   provider: Provider,
   model: string,
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number },
+  serviceTier: string | null = null,
 ): number | null {
   if (provider === "ollama") return 0; // a local model costs time, not money
   const info = lookup(provider, model);
   if (!info) return null;
   const prompt = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
-  const rates = info.longPrompt && prompt > info.longPrompt.overTokens ? info.longPrompt.rates : info.rates;
+  const rates =
+    serviceTier === "flex" && info.flex ? info.flex : info.longPrompt && prompt > info.longPrompt.overTokens ? info.longPrompt.rates : info.rates;
   return (
     (usage.inputTokens * rates.input +
       usage.outputTokens * rates.output +

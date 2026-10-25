@@ -31,10 +31,25 @@ export function definitionsHash(definitions: unknown): string {
   return createHash("sha256").update(JSON.stringify(definitions)).digest("hex").slice(0, 16);
 }
 
-/** Writes the transcript as pretty JSON and returns its path. */
+/**
+ * Writes the transcript as pretty JSON and returns its path. Never overwrites: two runs of the same
+ * question that start in the same millisecond (the eval's repetitions, run in parallel) get the
+ * same id, so the second one gets "-2" (and its `id` says so). Found in the first eval run, where
+ * 2 of 60 transcripts were overwritten.
+ */
 export async function saveTranscript(transcript: Transcript, dir: string): Promise<string> {
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, `${transcript.id}.json`);
-  await fs.writeFile(file, `${JSON.stringify(transcript, null, 2)}\n`);
-  return file;
+  const base = transcript.id;
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    const file = path.join(dir, `${id}.json`);
+    try {
+      transcript.id = id;
+      // "wx": fail if the file exists instead of replacing it (atomic check-and-create).
+      await fs.writeFile(file, `${JSON.stringify(transcript, null, 2)}\n`, { flag: "wx" });
+      return file;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
 }

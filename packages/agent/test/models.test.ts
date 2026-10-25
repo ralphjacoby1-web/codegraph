@@ -14,6 +14,13 @@ describe("precios por modelo", () => {
     expect(modelFeatures("anthropic", "claude-opus-5-5-20260901").serverFallback).toBe(true);
   });
 
+  it("Flex: la mitad del estándar según el nivel que informa la respuesta; sin tarifa Flex, el estándar", () => {
+    expect(requestCost("openai", "gpt-5-nano-2025-08-07", usage, "flex")).toBeCloseTo(0.455 / 2, 12);
+    expect(requestCost("openai", "gpt-6-luna", usage, "default")).toBeCloseTo(0.1 + 0.5 + 0.01, 12);
+    // gpt-6-astra has no Flex rates in the table: priced at standard (never less than it cost).
+    expect(requestCost("openai", "gpt-6-astra", usage, "flex")).toBeCloseTo(10 + 50 + 1, 12);
+  });
+
   it("desconocido: sin costo estimado (null); local: 0", () => {
     expect(requestCost("openai", "gpt-unknown", usage)).toBeNull();
     expect(requestCost("openai", "gpt-unknown-2025-08-07", usage)).toBeNull();
