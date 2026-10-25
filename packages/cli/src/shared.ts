@@ -2,6 +2,7 @@
  * Helpers shared by several CLI commands.
  */
 import path from "node:path";
+import readline from "node:readline/promises";
 import { resolveRepo, scanRepo, type FileEntry, type Range, type ResolvedRepo } from "@codegraph/core";
 
 /**
@@ -41,4 +42,20 @@ export function formatLineRange(range: Range): string {
   const { start, end } = range;
   const lastLine = end.column === 0 && end.line > start.line ? end.line - 1 : end.line;
   return start.line === lastLine ? `[${start.line}]` : `[${start.line}-${lastLine}]`;
+}
+
+/** Asks before spending money. Without a terminal (a script, a pipe) it requires --yes. */
+export async function confirm(yes: boolean | undefined, question: string): Promise<boolean> {
+  if (yes) return true;
+  if (!process.stdin.isTTY) {
+    console.error("\nSin terminal para preguntar: agregá --yes para correr sin confirmación.");
+    process.exitCode = 1;
+    return false;
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^s(i|í)?$/i.test((await rl.question(`\n${question}`)).trim());
+  } finally {
+    rl.close();
+  }
 }

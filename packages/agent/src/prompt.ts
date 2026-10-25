@@ -23,6 +23,10 @@ import type { BetaMessageParam, Citation } from "./types.ts";
 const TOOL_GUIDE: readonly { tool: string; when: string }[] = [
   { tool: "code_get_symbol", when: "a definition you can name → code_get_symbol (it returns exactly that definition: do not read a whole file to find a function)" },
   { tool: "code_find_symbol", when: "part of a name → code_find_symbol" },
+  {
+    tool: "code_search_semantic",
+    when: "behavior you can describe but not name → code_search_semantic, in plain English words (its results are candidates: read them before relying on them)",
+  },
   { tool: "code_references", when: "who uses something → code_references" },
   { tool: "code_grep", when: "text that is not a definition name (messages, config keys, comments) → code_grep" },
   { tool: "code_read_file", when: "lines around a location you already have, or files that are not code → code_read_file, asking only for the lines you need" },

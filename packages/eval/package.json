@@ -9,6 +9,7 @@
   "dependencies": {
     "@codegraph/agent": "workspace:*",
     "@codegraph/core": "workspace:*",
+    "@codegraph/embeddings": "workspace:*",
     "yaml": "2.9.1",
     "zod": "^4.6.7"
   }

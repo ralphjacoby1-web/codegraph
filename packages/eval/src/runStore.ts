@@ -11,6 +11,7 @@
  * skips the (case, repetition) pairs that already have one.
  */
 import { createHash } from "node:crypto";
+import type { SearchMode } from "@codegraph/core";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AskLimits, Effort, Provider } from "@codegraph/agent";
@@ -24,7 +25,20 @@ export type RunConfig = {
   name: string;
   set: EvalSet | "all";
   repeat: number;
-  agent: { provider: Provider; model: string; effort: Effort | null; mapTokens: number; tools: string[]; limits: AskLimits };
+  agent: {
+    provider: Provider;
+    model: string;
+    effort: Effort | null;
+    mapTokens: number;
+    tools: string[];
+    limits: AskLimits;
+    /**
+     * code_search_semantic (phase 11), only when `tools` has it: ranking mode and the embedding model
+     * whose vectors it uses (e.g. "ollama:bge-m3"). Absent in runs without the tool, so their
+     * configuration (and its hash) is the same as before phase 11.
+     */
+    semantic?: { mode: SearchMode; model: string };
+  };
   judge: JudgeConfig;
   /**
    * OpenAI's Flex tier for the agent and the judge: half the price, same models, slower (times are
@@ -48,6 +62,8 @@ export type RunFingerprint = {
   codegraphCommit: string | null;
   codegraphDirty: boolean;
   repos: { name: string; commit: string; language: string; checkout: string }[];
+  /** With code_search_semantic: the chunker and embed versions of the semantic index it read. */
+  semantic?: { chunkerVersion: string; embedVersion: string };
 };
 
 export type RunMeta = {

@@ -14,7 +14,6 @@
 import { setMaxListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import readline from "node:readline/promises";
 import {
   DEFAULT_ASK_LIMITS,
   DEFAULT_ASK_MAP_TOKENS,
@@ -25,7 +24,9 @@ import {
   type Effort,
   type Provider,
 } from "@codegraph/agent";
-import { TOOLS } from "@codegraph/core";
+import { ALL_TOOLS, embedRepo, SEARCH_MODES, TOOLS, type SearchMode } from "@codegraph/core";
+import { embedderFromId, parseEmbedderId } from "@codegraph/embeddings";
+import { confirm } from "../shared.ts";
 import {
   agreement,
   aggregate,
@@ -87,7 +88,12 @@ type RunCliOptions = {
   resume?: string;
   dryRun?: boolean;
   yes?: boolean;
+  semanticMode: SearchMode;
+  embedModel: string;
 };
+
+/** Embedding model of code_search_semantic in the eval when none is given (see DECISIONES-PENDIENTES.md). */
+const DEFAULT_EVAL_EMBED_MODEL = "ollama:bge-m3";
 
 export function registerEvalCommands(program: Command): void {
   const evalCmd = program.command("eval").description("Mide qué tan bien responde el agente sobre un dataset de preguntas con su verdad de referencia (fase 10)");
@@ -96,9 +102,17 @@ export function registerEvalCommands(program: Command): void {
     .command("prepare")
     .description("Clona cada repo del dataset en su commit fijado y lo indexa (paso previo a eval run)")
     .argument("<dataset>", "archivo .yaml o carpeta con varios (por ejemplo evals/)")
-    .action(async (target: string) => {
+    .option("--embed <modelo>", "además arma el índice semántico de cada repo con este modelo (ollama:bge-m3, openai:text-embedding-3-small) para code_search_semantic")
+    .option("--yes", "no preguntar antes de gastar (con --embed de un modelo pago)")
+    .action(async (target: string, opts: { embed?: string; yes?: boolean }) => {
       const dataset = await loadOrExit(target);
       if (!dataset) return;
+      const embedder = opts.embed ? embedderFromId(opts.embed) : null;
+      if (opts.embed && !embedder) {
+        console.error(`Error: --embed ${opts.embed}: no es un modelo válido o falta su API key (formato: ollama:<modelo> u openai:<modelo>)`);
+        process.exitCode = 1;
+        return;
+      }
       for (const repo of dataset.repos) {
         const started = performance.now();
         process.stderr.write(`${repo.name} (${repo.language}) @ ${repo.commit.slice(0, 12)}\n`);
@@ -107,6 +121,18 @@ export function registerEvalCommands(program: Command): void {
         console.log(
           `  ${r.dir}\n  ${run.upToDate ? "índice al día" : `indexado: ${run.filesNew + run.filesChanged + run.filesUnchanged} archivos, ${run.symbolCount} símbolos`} · ${((performance.now() - started) / 1000).toFixed(1)} s`,
         );
+        if (embedder) {
+          // A paid model: estimate first and ask (the eval spends real money).
+          if (embedder.pricePerMillionTokens > 0) {
+            const dry = await embedRepo(r.dir, { embedder, dryRun: true });
+            const cost = (dry.vectors.estimatedTokens / 1e6) * embedder.pricePerMillionTokens;
+            if (dry.vectors.pending > 0 && !(await confirm(opts.yes, `¿Embeber ${repo.name} con ${embedder.id} por ≈ US$ ${cost.toFixed(4)}? (s/N) `))) continue;
+          }
+          const e = await embedRepo(r.dir, { embedder });
+          console.log(
+            `  semántico ${embedder.id}: ${e.chunks} chunks · ${e.vectors.embedded} vectores nuevos, ${e.vectors.cached} del caché · US$ ${e.costUsd.toFixed(4)} · ${(e.timings.totalMs / 1000).toFixed(1)} s`,
+          );
+        }
       }
       console.log(`\nListo: ${dataset.repos.length} repos, ${dataset.cases.length} casos. Siguiente paso: pnpm codegraph eval run ${target} --dry-run`);
     });
@@ -121,7 +147,9 @@ export function registerEvalCommands(program: Command): void {
     .addOption(new Option("--effort <nivel>", "esfuerzo del agente").choices(["low", "medium", "high", "xhigh", "max"]))
     .option("--repeat <n>", "repeticiones por caso (la variación entre ellas es el ruido)", positiveInt, 3)
     .option("--map-tokens <n>", "tamaño del mapa precargado; 0 = sin mapa", nonNegativeInt)
-    .option("--tools <lista>", "solo estas tools, separadas por coma (grep,read_file; con o sin el prefijo code_)")
+    .option("--tools <lista>", "solo estas tools, separadas por coma (grep,read_file; con o sin el prefijo code_); search_semantic la agrega")
+    .addOption(new Option("--semantic-mode <modo>", "con search_semantic: cómo rankea").choices([...SEARCH_MODES]).default("hybrid"))
+    .option("--embed-model <id>", "con search_semantic: modelo de los vectores (ollama:bge-m3, openai:text-embedding-3-small)", DEFAULT_EVAL_EMBED_MODEL)
     .option("--judge-model <modelo>", "modelo del juez (conviene que sea distinto del que responde)", DEFAULT_JUDGE_MODEL)
     .addOption(new Option("--judge-provider <proveedor>", "proveedor del juez (default: deducido del nombre del modelo)").choices(["openai", "ollama", "anthropic"]))
     .addOption(new Option("--judge-effort <nivel>", "esfuerzo del juez").choices(["low", "medium", "high", "xhigh", "max"]).default(DEFAULT_JUDGE_EFFORT))
@@ -306,14 +334,14 @@ export function registerEvalCommands(program: Command): void {
 function buildConfig(opts: RunCliOptions): RunConfig {
   const provider = opts.provider;
   const model = opts.model ?? DEFAULT_MODELS[provider];
-  const all = TOOLS.map((t) => t.name);
+  const all = ALL_TOOLS.map((t) => t.name);
   const tools = opts.tools
     ? opts.tools
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean)
         .map((t) => (t.startsWith("code_") ? t : `code_${t}`))
-    : all;
+    : TOOLS.map((t) => t.name);
   const unknown = tools.filter((t) => !all.includes(t));
   if (unknown.length > 0) throw new InvalidArgumentError(`--tools: ${unknown.join(", ")} no existen. Las que hay: ${all.map((t) => t.replace(/^code_/, "")).join(", ")}`);
   const judgeProvider = opts.judgeProvider ?? inferProvider(opts.judgeModel);
@@ -328,12 +356,18 @@ function buildConfig(opts: RunCliOptions): RunConfig {
       mapTokens: opts.mapTokens ?? DEFAULT_ASK_MAP_TOKENS[provider],
       tools: all.filter((t) => tools.includes(t)),
       limits: DEFAULT_ASK_LIMITS,
+      ...(tools.includes("code_search_semantic") ? { semantic: { mode: opts.semanticMode, model: semanticModel(opts.embedModel) } } : {}),
     },
     judge: { provider: judgeProvider, model: opts.judgeModel, effort: modelFeatures(judgeProvider, opts.judgeModel).effort ? opts.judgeEffort : null },
     flex: opts.flex,
     concurrency: opts.concurrency ?? (provider === "ollama" ? 1 : 3),
     budgetUsd: opts.budget ?? null,
   };
+}
+
+function semanticModel(id: string): string {
+  if (!parseEmbedderId(id)) throw new InvalidArgumentError(`--embed-model ${id}: el formato es ollama:<modelo> u openai:<modelo>[@dimensiones]`);
+  return id;
 }
 
 /** "gpt-5-nano-nomap-grep+read_file": what differs from the defaults, readable in the run's id. */
@@ -362,22 +396,6 @@ function fail(err: unknown): void {
     return;
   }
   throw err;
-}
-
-/** Asks before spending. Without a terminal (a script, a pipe) it requires --yes. */
-async function confirm(yes: boolean | undefined, question: string): Promise<boolean> {
-  if (yes) return true;
-  if (!process.stdin.isTTY) {
-    console.error("\nSin terminal para preguntar: agregá --yes para correr sin confirmación.");
-    process.exitCode = 1;
-    return false;
-  }
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return /^s(i|í)?$/i.test((await rl.question(`\n${question}`)).trim());
-  } finally {
-    rl.close();
-  }
 }
 
 /** One line per finished answer: case, score, locations touched, citations, cost, time. */

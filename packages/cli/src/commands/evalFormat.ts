@@ -48,9 +48,16 @@ function minutes(ms: number): string {
 /** One line describing what a run measured: agent, map, tools, judge. */
 export function configLine(meta: Pick<RunMeta, "config">): string {
   const a = meta.config.agent;
-  const tools = a.tools.length === 6 ? "todas (6)" : a.tools.map((t) => t.replace(/^code_/, "")).join(" + ");
+  const base = ["code_repo_map", "code_find_symbol", "code_get_symbol", "code_references", "code_read_file", "code_grep"];
+  const tools =
+    a.tools.length === 6 && base.every((t) => a.tools.includes(t))
+      ? "todas (6)"
+      : a.tools.length === 7 && base.every((t) => a.tools.includes(t))
+        ? "todas (6) + search_semantic"
+        : a.tools.map((t) => t.replace(/^code_/, "")).join(" + ");
   const map = a.mapTokens === 0 ? "sin mapa" : `mapa ${a.mapTokens}`;
-  return `Agente: ${a.provider} ${a.model} · esfuerzo ${a.effort ?? "—"} · ${map} · tools ${tools} · juez ${meta.config.judge.model} (${meta.config.judge.effort ?? "—"})${meta.config.flex ? " · Flex" : ""}`;
+  const semantic = a.semantic ? ` · semántica ${a.semantic.mode} (${a.semantic.model})` : "";
+  return `Agente: ${a.provider} ${a.model} · esfuerzo ${a.effort ?? "—"} · ${map} · tools ${tools}${semantic} · juez ${meta.config.judge.model} (${meta.config.judge.effort ?? "—"})${meta.config.flex ? " · Flex" : ""}`;
 }
 
 export function formatEstimate(e: CostEstimate, budget: number | null): string {

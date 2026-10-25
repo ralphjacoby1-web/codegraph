@@ -34,14 +34,19 @@ import {
   type Provider,
 } from "@codegraph/agent";
 import {
+  ALL_TOOLS,
+  CHUNKER_VERSION,
   createToolContext,
+  EMBED_VERSION,
   EXTRACTOR_VERSION,
   hasUncommittedChanges,
   RANK_VERSION,
   RESOLVER_VERSION,
   toolDefinitions,
+  type EmbedderFactory,
   type ToolContext,
 } from "@codegraph/core";
+import { embedderFactory } from "@codegraph/embeddings";
 import { aggregate } from "./aggregate.ts";
 import { DatasetError, selectCases, type Dataset, type EvalCase } from "./dataset.ts";
 import { JUDGE_PROMPT_HASH, judgeAnswer } from "./judge.ts";
@@ -89,7 +94,7 @@ export type PreparedRun = {
  * Checks that the run can start and resolves what it needs: checkouts and indexes, expected
  * locations, the fingerprint. Used by the dry run too (it stops here and only estimates).
  */
-export async function prepareRun(dataset: Dataset, config: RunConfig, options: { home?: string } = {}): Promise<PreparedRun> {
+export async function prepareRun(dataset: Dataset, config: RunConfig, options: { home?: string; embedderFor?: EmbedderFactory } = {}): Promise<PreparedRun> {
   const cases = selectCases(dataset, config.set);
   if (cases.length === 0) throw new EvalSetupError(`El dataset no tiene casos en el conjunto "${config.set}".`);
   const used = dataset.repos.filter((r) => cases.some((c) => c.repo === r.name));
@@ -101,12 +106,38 @@ export async function prepareRun(dataset: Dataset, config: RunConfig, options: {
     else {
       // Same cap on tool results askRepo applies to a local model when it opens its own context.
       const limits = config.agent.provider === "ollama" ? { limits: { maxResponseTokens: LOCAL_TOOL_RESPONSE_TOKENS } } : {};
-      repos.set(repo.name, { dir: state.dir, language: repo.language, context: createToolContext(state.dir, limits) });
+      const semantic = config.agent.semantic && config.agent.tools.includes("code_search_semantic")
+        ? { semantic: { mode: config.agent.semantic.mode, preferModel: config.agent.semantic.model, embedderFor: options.embedderFor ?? embedderFactory() } }
+        : {};
+      repos.set(repo.name, { dir: state.dir, language: repo.language, context: createToolContext(state.dir, { ...limits, ...semantic }) });
     }
   }
   if (notReady.length > 0) {
     await closeAll(repos);
     throw new EvalSetupError(`Faltan repos por preparar:\n${notReady.map((n) => `  - ${n}`).join("\n")}\nCorré: pnpm codegraph eval prepare ${dataset.target}`);
+  }
+
+  // With code_search_semantic, every repo needs a complete semantic index of the configured model:
+  // checked now, before spending anything (the tool would only answer "not available").
+  if (config.agent.tools.includes("code_search_semantic")) {
+    const missing: string[] = [];
+    for (const [name, repo] of repos) {
+      try {
+        const semantic = await repo.context.semantic();
+        if (config.agent.semantic && semantic.model !== null && semantic.model !== config.agent.semantic.model) {
+          missing.push(`${name}: tiene vectores de ${semantic.model}, no de ${config.agent.semantic.model}`);
+        }
+      } catch (err) {
+        missing.push(`${name}: ${err instanceof Error ? err.message.replace(/\. Corré: .*$/, "") : String(err)}`);
+      }
+    }
+    if (missing.length > 0) {
+      await closeAll(repos);
+      throw new EvalSetupError(
+        `Falta el índice semántico (code_search_semantic):\n${missing.map((m) => `  - ${m}`).join("\n")}\n` +
+          `Corré: pnpm codegraph eval prepare ${dataset.target} --embed ${config.agent.semantic?.model ?? "ollama:bge-m3"}`,
+      );
+    }
   }
 
   const expected = new Map<string, ResolvedLocation[]>();
@@ -127,13 +158,14 @@ export async function prepareRun(dataset: Dataset, config: RunConfig, options: {
   const fingerprint: RunFingerprint = {
     datasetHash: dataset.hash,
     systemPromptHash: hash(systemPrompt({ tools, map: config.agent.mapTokens > 0 })),
-    toolsHash: definitionsHash(toolDefinitions().filter((d) => tools.includes(d.name))),
+    toolsHash: definitionsHash(toolDefinitions(ALL_TOOLS).filter((d) => tools.includes(d.name))),
     judgePromptHash: JUDGE_PROMPT_HASH,
     extractorVersion: EXTRACTOR_VERSION,
     resolverVersion: RESOLVER_VERSION,
     rankVersion: RANK_VERSION,
     ...(await projectCommit()),
     repos: used.map((r) => ({ name: r.name, commit: r.commit, language: r.language, checkout: (repos.get(r.name) as { dir: string }).dir })),
+    ...(tools.includes("code_search_semantic") ? { semantic: { chunkerVersion: CHUNKER_VERSION, embedVersion: EMBED_VERSION } } : {}),
   };
   return { cases, repos, expected, fingerprint };
 }

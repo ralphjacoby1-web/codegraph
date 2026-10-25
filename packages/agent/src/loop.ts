@@ -34,6 +34,7 @@
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import {
+  ALL_TOOLS,
   buildRepoMap,
   createToolContext,
   IndexNotFoundError,
@@ -125,6 +126,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
     createToolContext(repo, {
       ...(options.dbPath ? { dbPath: options.dbPath } : {}),
       ...(provider === "ollama" ? { limits: { maxResponseTokens: LOCAL_TOOL_RESPONSE_TOKENS } } : {}),
+      ...(options.semantic ? { semantic: options.semantic } : {}),
     });
   const ownsContext = options.toolContext === undefined;
 
@@ -160,7 +162,7 @@ export async function askRepo(repo: string, question: string, options: AskOption
       throw err;
     }
     const allowed = new Set(toolNames);
-    const definitions = toolDefinitions().filter((d) => allowed.has(d.name));
+    const definitions = toolDefinitions(ALL_TOOLS).filter((d) => allowed.has(d.name));
     const prompt = systemPrompt({ tools: toolNames, map: mapText !== null });
     const tools: Anthropic.Beta.Messages.BetaTool[] = definitions.map((d) => ({
       name: d.name,
@@ -423,8 +425,8 @@ export async function askRepo(repo: string, question: string, options: AskOption
  * before anything runs, with the valid names.
  */
 function selectTools(requested: readonly string[] | undefined): string[] {
-  const all = TOOLS.map((t) => t.name);
-  if (requested === undefined) return all;
+  const all = ALL_TOOLS.map((t) => t.name);
+  if (requested === undefined) return TOOLS.map((t) => t.name);
   const unknown = requested.filter((name) => !all.includes(name));
   if (unknown.length > 0) throw new AskError("bad-tools", `Tools desconocidas: ${unknown.join(", ")}. Las que hay: ${all.join(", ")}.`);
   if (requested.length === 0) throw new AskError("bad-tools", "Hace falta al menos una tool.");

@@ -6,7 +6,7 @@
  * translates to and from these shapes (see `ModelClient`).
  */
 import type Anthropic from "@anthropic-ai/sdk";
-import type { ToolContext } from "@codegraph/core";
+import type { SemanticToolOptions, ToolContext } from "@codegraph/core";
 
 export type BetaMessage = Anthropic.Beta.Messages.BetaMessage;
 export type BetaMessageParam = Anthropic.Beta.Messages.BetaMessageParam;
@@ -91,9 +91,12 @@ export type AskOptions = {
   focus?: readonly string[];
   /**
    * Only these tools (names from the registry, e.g. ["code_grep", "code_read_file"]); the system
-   * prompt then mentions only them. Default: all of them. The eval uses it for ablations.
+   * prompt then mentions only them. Default: the six base tools (`TOOLS`); code_search_semantic
+   * (phase 11) only when listed here. The eval uses it for ablations.
    */
   tools?: readonly string[];
+  /** code_search_semantic's mode and embedding provider (when no `toolContext` is given). */
+  semantic?: SemanticToolOptions;
   /** Size of the preloaded repo map; 0 = no map at all. Default `DEFAULT_ASK_MAP_TOKENS[provider]`. */
   mapTokens?: number;
   limits?: Partial<AskLimits>;
