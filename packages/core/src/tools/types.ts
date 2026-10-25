@@ -13,6 +13,8 @@
  */
 import type { z } from "zod";
 import type { OpenedIndex } from "../indexing/openIndex.ts";
+import type { SemanticIndex } from "../semantic/search.ts";
+import type { SearchMode } from "../semantic/types.ts";
 import type { TokenCounter } from "../map/types.ts";
 import type { IndexedFile } from "../store/types.ts";
 import type { SymbolSource } from "../symbols/symbolRef.ts";
@@ -50,6 +52,16 @@ export type ToolContext = {
   files(): Promise<IndexedFile[]>;
   /** Symbol lookups for names given by the model (see `symbols/symbolRef.ts`). */
   symbols(): Promise<SymbolSource>;
+  /**
+   * How code_search_semantic ranks (phase 11). Configuration of the session, not an argument of the
+   * model: the eval changes it for its ablations.
+   */
+  readonly semanticMode: SearchMode;
+  /**
+   * The semantic index of the snapshot (phase 11), opened on first use and reused. NEVER embeds:
+   * throws `SemanticIndexNotFoundError` ("run codegraph embed") if there is none for the current files.
+   */
+  semantic(): Promise<SemanticIndex>;
   close(): Promise<void>;
 };
 

@@ -153,3 +153,38 @@ export {
 export { readerSymbolSource } from "./store/symbolSource.ts";
 export type { SymbolSearch, SymbolSearchResult } from "./store/types.ts";
 export { RankVersionError } from "./rank/rank.ts";
+
+// Phase 11 — semantic search: chunks + embeddings + BM25 (FTS5), fused with RRF. Core never calls a
+// model: the embedding provider is an interface (implementations in @codegraph/embeddings).
+export { ALL_TOOLS, OPTIONAL_TOOLS } from "./tools/registry.ts";
+export type { SemanticToolOptions } from "./tools/context.ts";
+export { chunkFile, chunkHash, chunkSkipReason, CHUNK_LIMITS, CHUNKER_VERSION, EMBED_VERSION, type ChunkSkipReason } from "./semantic/chunks.ts";
+export { buildChunks, embedRepo, filesFingerprint, type EmbedOptions, type EmbedProgress, type EmbedResult } from "./semantic/embedRepo.ts";
+export { nearest, normalize, reciprocalRankFusion, RRF_K } from "./semantic/fusion.ts";
+export { ftsQuery, keywordBody, queryTerms, splitIdentifier } from "./semantic/keywords.ts";
+export {
+  openSemanticIndex,
+  type OpenSemanticOptions,
+  type SemanticHit,
+  type SemanticIndex,
+  type SemanticSearchOptions,
+  type SemanticSearchResult,
+} from "./semantic/search.ts";
+export {
+  SEARCH_MODES,
+  SemanticIndexNotFoundError,
+  type Chunk,
+  type ChunkKind,
+  type EmbedBatch,
+  type EmbedderFactory,
+  type EmbeddingProvider,
+  type EmbedPurpose,
+  type ModelCoverage,
+  type SearchMode,
+  type SemanticSnapshotInfo,
+  type SemanticUnavailableReason,
+  type StoredChunk,
+  type VectorMatrix,
+  type VectorStore,
+} from "./semantic/types.ts";
+export { openSqliteVectorStore, SEMANTIC_SCHEMA_VERSION, semanticDbPath } from "./store/sqlite/vectorStore.ts";

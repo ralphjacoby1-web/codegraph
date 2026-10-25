@@ -1,7 +1,10 @@
 /**
  * The registry of tools: what the agent loop (phase 9) and the MCP server (phase 12) consume.
  *
- * - `TOOLS`: the six tools, in the order they are usually needed.
+ * - `TOOLS`: the six base tools, in the order they are usually needed (the default set of the agent).
+ * - `OPTIONAL_TOOLS`: tools that need something besides the index: code_search_semantic (phase 11)
+ *   needs a semantic index (`codegraph embed`). They are kept out of `TOOLS` so the base
+ *   configuration (and its prompt, byte for byte) does not change; `ALL_TOOLS` has both.
  * - `toolDefinitions()`: name, description and JSON Schema of each one — the shape both the
  *   Anthropic API (`tools: [{ name, description, input_schema }]`) and MCP (`tools/list`) ask for.
  *   The JSON Schema is generated from the zod schema, so the validation and the published schema
@@ -11,6 +14,7 @@
  */
 import { z } from "zod";
 import { RankVersionError } from "../rank/rank.ts";
+import { SemanticIndexNotFoundError } from "../semantic/types.ts";
 import { IndexNotFoundError } from "../store/types.ts";
 import { findSymbolTool } from "./findSymbol.ts";
 import { getSymbolTool } from "./getSymbol.ts";
@@ -18,19 +22,27 @@ import { grepTool } from "./grep.ts";
 import { readFileTool } from "./readFile.ts";
 import { referencesTool } from "./references.ts";
 import { repoMapTool } from "./repoMapTool.ts";
+import { searchSemanticTool } from "./searchSemantic.ts";
 import { ToolError, type Tool, type ToolContext, type ToolResult } from "./types.ts";
 
 export const TOOLS: readonly Tool[] = [repoMapTool, findSymbolTool, getSymbolTool, referencesTool, readFileTool, grepTool];
 
+/** Tools that only work with something more than the index (see the header). */
+export const OPTIONAL_TOOLS: readonly Tool[] = [searchSemanticTool];
+
+/** Every tool, base first. */
+export const ALL_TOOLS: readonly Tool[] = [...TOOLS, ...OPTIONAL_TOOLS];
+
 export function getTool(name: string): Tool | undefined {
-  return TOOLS.find((t) => t.name === name);
+  return ALL_TOOLS.find((t) => t.name === name);
 }
 
 /** A tool as published to a model: JSON Schema (draft 2020-12) of an object. */
 export type ToolDefinition = { name: string; description: string; inputSchema: Record<string, unknown> };
 
-export function toolDefinitions(): ToolDefinition[] {
-  return TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: jsonSchemaOf(t) }));
+/** Definitions of these tools (default: the six base tools, `TOOLS`). */
+export function toolDefinitions(tools: readonly Tool[] = TOOLS): ToolDefinition[] {
+  return tools.map((t) => ({ name: t.name, description: t.description, inputSchema: jsonSchemaOf(t) }));
 }
 
 /** The JSON Schema of a tool's arguments, as the model writes them (defaults make fields optional). */
@@ -51,7 +63,7 @@ export async function runTool(ctx: ToolContext, name: string, rawArgs: unknown):
   };
 
   const tool = getTool(name);
-  if (!tool) return finish(`Error: unknown tool "${name}". Available tools: ${TOOLS.map((t) => t.name).join(", ")}.`, true, false);
+  if (!tool) return finish(`Error: unknown tool "${name}". Available tools: ${ALL_TOOLS.map((t) => t.name).join(", ")}.`, true, false);
 
   let args: unknown = rawArgs ?? {};
   if (typeof args === "string") {
@@ -92,6 +104,16 @@ function errorText(ctx: ToolContext, name: string, err: unknown): string {
       `Error: the repository ${err.repoId} has no index${at}. Tools only read the index; indexing is a separate step.\n` +
       `Run: pnpm codegraph index ${ctx.repo}`
     );
+  }
+  if (err instanceof SemanticIndexNotFoundError) {
+    const why = {
+      missing: "the repository has no semantic index",
+      stale: "the semantic index was built for an older version of the files",
+      incomplete: "building the semantic index was interrupted",
+      "no-provider": "the embedding model of the semantic index is not configured here",
+      "no-vectors": "the semantic index has no vectors",
+    }[err.reason];
+    return `Error: ${name} is not available: ${why}. Use code_grep and code_find_symbol instead (the user can run: pnpm codegraph embed ${ctx.repo}).`;
   }
   if (err instanceof RankVersionError) {
     return `Error: the index's ranking is from an older version. Run: pnpm codegraph index ${ctx.repo} (it only recomputes the ranking).`;
