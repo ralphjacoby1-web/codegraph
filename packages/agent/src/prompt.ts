@@ -31,6 +31,26 @@ const TOOL_GUIDE: readonly { tool: string; when: string }[] = [
   { tool: "code_grep", when: "text that is not a definition name (messages, config keys, comments) → code_grep" },
   { tool: "code_read_file", when: "lines around a location you already have, or files that are not code → code_read_file, asking only for the lines you need" },
 ];
+/**
+ * With code_search_semantic, one more line under "How to investigate", ONLY when the tool is there
+ * (without it the prompt is byte for byte the one every earlier run measured: a test pins its
+ * hashes). Why: in phase 11 gpt-5-nano had the tool and almost never called it (0.3 calls per answer
+ * in hybrid mode, 0.0 in the other modes): on questions in Spanish with words the code does not use
+ * ("carrito" for checkout, "cupón" for voucher) it grepped the question's own words, found nothing
+ * useful and answered from guesses. The line in the tool list says what the tool is for; this one
+ * says WHEN to start with it and how to phrase the query, which is what a small model was missing.
+ */
+function semanticFirstLine(has: ReadonlySet<string>): string {
+  const read = has.has("code_get_symbol") ? "code_get_symbol" : "code_read_file";
+  const lexical = ["code_grep", "code_find_symbol"].filter((t) => has.has(t));
+  return (
+    "- When the question describes behavior in everyday words instead of naming code (a feature, a situation, a rule), or is not in English, " +
+    "start with code_search_semantic: describe the behavior in English, the way the code would name it " +
+    `("release reserved stock when a checkout expires", not the question's own words). Then read the most promising results with ${read}.` +
+    (lexical.length > 0 ? ` If ${lexical.join(" or ")} found nothing useful, try code_search_semantic before concluding that something does not exist.` : "")
+  );
+}
+
 /** Without the structural tools, grep is also how definitions are found: its guide line says so. */
 const GREP_ONLY_GUIDE = "any text in the files, definition names included → code_grep";
 const STRUCTURAL_TOOLS = new Set(["code_get_symbol", "code_find_symbol", "code_references"]);
@@ -58,7 +78,7 @@ The first user message holds a map of the repository: its most important files a
 How to investigate:
 - Read the code your answer depends on.${options.map ? " A signature in the map does not tell you what the code does." : ""}${
     guide.length > 0 ? `\n- Use the narrowest tool for each step: ${guide.join("; ")}.` : ""
-  }
+  }${has.has("code_search_semantic") ? `\n${semanticFirstLine(has)}` : ""}
 - Tool calls requested in the same turn run in parallel. When you need several independent things (two definitions, a definition and its callers), request them all in one turn instead of one per turn.
 - Stop exploring once you can answer.
 
