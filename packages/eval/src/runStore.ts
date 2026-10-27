@@ -62,8 +62,11 @@ export type RunFingerprint = {
   codegraphCommit: string | null;
   codegraphDirty: boolean;
   repos: { name: string; commit: string; language: string; checkout: string }[];
-  /** With code_search_semantic: the chunker and embed versions of the semantic index it read. */
-  semantic?: { chunkerVersion: string; embedVersion: string };
+  /**
+   * With code_search_semantic: the chunker and embed versions of the semantic index it read, and the
+   * version of the BM25 query (absent in runs made before it existed: those are version "1").
+   */
+  semantic?: { chunkerVersion: string; embedVersion: string; keywordQueryVersion?: string };
 };
 
 export type RunMeta = {

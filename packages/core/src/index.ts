@@ -161,7 +161,7 @@ export type { SemanticToolOptions } from "./tools/context.ts";
 export { chunkFile, chunkHash, chunkSkipReason, CHUNK_LIMITS, CHUNKER_VERSION, EMBED_VERSION, type ChunkSkipReason } from "./semantic/chunks.ts";
 export { buildChunks, embedRepo, filesFingerprint, type EmbedOptions, type EmbedProgress, type EmbedResult } from "./semantic/embedRepo.ts";
 export { nearest, normalize, reciprocalRankFusion, RRF_K } from "./semantic/fusion.ts";
-export { ftsQuery, keywordBody, queryTerms, splitIdentifier } from "./semantic/keywords.ts";
+export { foldDiacritics, ftsQuery, KEYWORD_QUERY_VERSION, keywordBody, queryTerms, splitIdentifier } from "./semantic/keywords.ts";
 export {
   openSemanticIndex,
   type OpenSemanticOptions,

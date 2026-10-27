@@ -204,6 +204,12 @@ export function configDifferences(a: RunMeta, b: RunMeta): { field: string; a: s
     ["repeat", (m) => m.config.repeat],
     ["datasetHash", (m) => m.fingerprint.datasetHash],
     ["versions", (m) => `${m.fingerprint.extractorVersion}/${m.fingerprint.resolverVersion}/${m.fingerprint.rankVersion}`],
+    ["agent.semantic", (m) => (m.config.agent.semantic ? `${m.config.agent.semantic.mode} ${m.config.agent.semantic.model}` : "—")],
+    // chunker/embed/BM25 query: a different query version finds other chunks in the bm25 and hybrid modes.
+    ["semanticVersions", (m) => {
+      const s = m.fingerprint.semantic;
+      return s ? `${s.chunkerVersion}/${s.embedVersion}/${s.keywordQueryVersion ?? "1"}` : "—";
+    }],
     ["codegraphCommit", (m) => `${m.fingerprint.codegraphCommit?.slice(0, 12) ?? "?"}${m.fingerprint.codegraphDirty ? " (con cambios)" : ""}`],
   ];
   return fields.map(([field, get]) => ({ field, a: String(get(a)), b: String(get(b)) })).filter((d) => d.a !== d.b);

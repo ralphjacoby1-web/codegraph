@@ -40,6 +40,7 @@ import {
   EMBED_VERSION,
   EXTRACTOR_VERSION,
   hasUncommittedChanges,
+  KEYWORD_QUERY_VERSION,
   RANK_VERSION,
   RESOLVER_VERSION,
   toolDefinitions,
@@ -165,7 +166,7 @@ export async function prepareRun(dataset: Dataset, config: RunConfig, options: {
     rankVersion: RANK_VERSION,
     ...(await projectCommit()),
     repos: used.map((r) => ({ name: r.name, commit: r.commit, language: r.language, checkout: (repos.get(r.name) as { dir: string }).dir })),
-    ...(tools.includes("code_search_semantic") ? { semantic: { chunkerVersion: CHUNKER_VERSION, embedVersion: EMBED_VERSION } } : {}),
+    ...(tools.includes("code_search_semantic") ? { semantic: { chunkerVersion: CHUNKER_VERSION, embedVersion: EMBED_VERSION, keywordQueryVersion: KEYWORD_QUERY_VERSION } } : {}),
   };
   return { cases, repos, expected, fingerprint };
 }
