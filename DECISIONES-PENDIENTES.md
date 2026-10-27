@@ -3,6 +3,9 @@
 > Trabajo hecho sin supervisión el 2026-10-25. Arriba: el resumen. Después, cada decisión con qué elegí,
 > qué alternativas había, por qué y qué tendrías que revisar. Al final de este resumen, una explicación
 > pensada para aprender.
+>
+> **2026-10-27**: los pendientes de las fases 11 y 12 (rama `fase-13-pendientes`) y la propuesta de la
+> fase 13 están al final: "Rama `fase-13-pendientes`" y "Propuesta para la fase 13".
 
 ## Resumen
 
@@ -611,3 +614,161 @@ tool − sin ella, con IC 95% (bootstrap jerárquico); "*" = más allá del ruid
 - MCP Inspector: no lo usé (es interactivo, y la variante `--cli` se baja con npx); el script cubre lo mismo
   desde el lado del cliente. **Revisar**: si querés verlo en la interfaz,
   `npx @modelcontextprotocol/inspector node C:\Users\ralph\Projects\codebase_RAG\packages\mcp\bin\codegraph-mcp.mjs <repo>`.
+
+---
+
+## Rama `fase-13-pendientes` (2026-10-27): los pendientes de las fases 11 y 12
+
+Salida de `fase-12`, un commit por tarea, sin push. `pnpm typecheck` y `pnpm test` en verde después de cada
+uno (al final: 339 tests, 4 salteados). Nada de esto gastó API.
+
+| tarea | commit | qué |
+|---|---|---|
+| 1. BM25 en español | `2ff1e1f` | stopwords ES/EN, tildes plegadas, sin partir palabras no ASCII |
+| 2. MCP por HTTP | `822c509` | `codegraph mcp <repo> --http`, `packages/mcp/src/http.ts` |
+| 3. Guía para nano | `f0a2342` | una viñeta en el prompt solo con `code_search_semantic` |
+| 4. Dataset semántico | `e65ba31` | 8 casos holdout nuevos de Saleor (20 en total) |
+| 5. `node:sqlite` | — | no corresponde: Node v20.19.0 (< 24.15), no toqué nada |
+
+### D13.1 BM25: plegar las tildes (no conservarlas)
+- El tokenizer `unicode61` de FTS5 ya quita las tildes del texto guardado y de cada término de la consulta
+  (`remove_diacritics=1`, su default): "qué" y "que" ya eran la misma palabra para el match. Plegar en
+  `queryTerms` deja una sola grafía por palabra vacía y muestra los términos que de verdad se buscan.
+  Conservarlas solo tendría sentido cambiando el tokenizer, y eso obliga a rearmar todo índice guardado.
+- Lo guardado no cambia (`keywordBody` da lo mismo con texto ASCII: test), así que **no subí
+  `CHUNKER_VERSION` ni `EMBED_VERSION`**: no hace falta volver a embeber nada. Para que las corridas no se
+  mezclen, agregué `KEYWORD_QUERY_VERSION` ("2") a la huella de la eval y `eval report --compare` lo muestra.
+  **Las corridas anteriores ya no son comparables en los modos `bm25` e `hybrid`** (en `semantic` sí).
+- Palabras vacías en español: funcionales más los verbos de toda pregunta ("pasa", "hace", "puede",
+  "tiene"…); los sustantivos quedan aunque sean comunes. **Revisar** la lista en `semantic/keywords.ts`.
+- En Saleor, "qué pasa con los pedidos que nadie pagó" en BM25 solo ahora da 0 resultados (antes matcheaba
+  la lista de idiomas de `core/languages.py`). Es lo correcto: el código está en inglés. En híbrido aporta la
+  parte semántica.
+
+### D13.2 MCP por HTTP: sin sesión, solo POST, respuestas JSON
+- Modo sin sesión: cada POST tiene su transporte y su `Server`, y todos comparten el índice abierto. Las tools
+  son pedido/respuesta y el servidor nunca notifica: una sesión sería estado para guardar y perder (clientes
+  que no mandan DELETE), y reiniciar el servidor rompería a los clientes ("session not found").
+- Respuestas JSON (no un stream SSE) y GET/DELETE con 405: sin esto, el transporte sin sesión del SDK abría
+  un stream GET que nunca manda nada.
+- Solo `127.0.0.1`; `--host` para otra interfaz, con advertencia (no hay autenticación). En loopback se
+  valida `Host` y `Origin` contra DNS rebinding (las opciones del SDK para eso están deprecadas y su
+  middleware pide express). Puerto por defecto 3333.
+- `stdio.ts` sin cambios. `server.ts` ganó `createSessionServer()` (otro `Server` con los mismos handlers);
+  `createCodegraphServer` sigue igual para stdio.
+
+### D13.3 Avast rompe el HTTP local (importante para usarlo)
+- El escudo web de **Avast** intercepta el HTTP por TCP local y reescribe las respuestas a los POST: cambia
+  `content-length` por `transfer-encoding: chunked` sin partir el cuerpo en chunks, y el cliente falla con
+  "Invalid character in chunk size". Lo verifiqué con un `http.createServer` de Node sin dependencias, por
+  `127.0.0.1` y por `::1`, dentro y fuera del sandbox: le pasa a **cualquier** servidor HTTP local, no a este.
+- Los tests usan HTTP/1.1 real sobre un named pipe (`startHttpServer({ socketPath })`), donde Avast no
+  entra. La prueba por TCP se saltea sola cuando detecta la interceptación (en esta máquina, salteada).
+- **Para usar `--http` de verdad** hace falta una excepción para `127.0.0.1` en el escudo web de Avast. Es una
+  configuración de seguridad del sistema: no la toqué, decidís vos. Con stdio no pasa nada de esto.
+
+### D13.4 Guía para que nano use la búsqueda semántica
+- Con `code_search_semantic` el prompt suma una viñeta: si la pregunta describe un comportamiento con palabras
+  comunes o no está en inglés, empezar por la búsqueda semántica con la consulta en inglés "como la
+  nombraría el código"; leer los resultados con `code_get_symbol`; probarla antes de decir que algo no existe.
+  Nombra solo las tools que hay en la corrida.
+- Sin la tool, el prompt queda **byte a byte igual** (test con los hashes de base, sin mapa y grep + read;
+  coinciden con los guardados en las corridas: `3baf7b13a7efe23f`).
+- Dry-run listo (no corrí nada), 24 respuestas en Flex, **≈ US$ 0,035 (hasta 0,055)**:
+  `pnpm codegraph eval run evals/semantic --set dev --model gpt-5-nano --repeat 3 --tools repo_map,find_symbol,get_symbol,references,read_file,grep,search_semantic --semantic-mode hybrid --embed-model openai:text-embedding-3-small --name sem-nano-hybrid-guide`
+  y después `eval report <id> --compare 2026-10-25T15-24-sem-nano-hybrid`.
+- **Ojo**: en modo híbrido cambian dos cosas a la vez respecto de la fase 11 (el prompt y la consulta BM25
+  de D13.1). La métrica limpia es si nano **llama** a la tool (0,3 por respuesta antes): eso depende del
+  prompt. La corrección mezcla los dos cambios.
+
+### D13.5 Dataset semántico: 8 casos nuevos (holdout, sin correr)
+- Todos de Saleor, leídos en el código del commit fijado, con lo que da `git grep -i -E` (sin tests ni
+  migraciones) en `notes`. Validación: `eval run evals/semantic --set all --dry-run` → 20 casos, **55
+  ubicaciones verificadas contra los índices**. Los 8 de dev no cambiaron (hash del dataset nuevo:
+  `4d95be72aec597e3`; `--compare` avisará que el dataset cambió, pero para `--set dev` no aplica).
+
+| id | tipo | pregunta (resumida) | qué buscaría grep y por qué no alcanza |
+|---|---|---|---|
+| saleor-charge-or-authorize | conceptual | ¿se cobra en el momento o se reserva el dinero? | "charge" 96 archivos; "hold.*funds" lleva al flujo viejo de pagos |
+| saleor-max-units-per-purchase | conceptual | ¿máximo de unidades por compra? | "quantity.*limit" 22 archivos, primero el que no es; trampa: `quantity_limit_per_customer` no mira pedidos anteriores |
+| saleor-tax-country | conceptual | ¿impuestos del país donde vive o adonde se manda? | "tax.*country" 29 archivos / 410 líneas |
+| saleor-deleted-account-orders | flow | ¿se pierden los pedidos si da de baja la cuenta? | la respuesta es un `on_delete=SET_NULL`; "delete.*user" 37 archivos sin pedidos |
+| saleor-paid-checkout-not-completed | flow | ¿pagó y cerró la página: se crea el pedido? | **el más cercano a grep**: con "paid.*checkout" el primero es la configuración (hay que saber que compra = checkout); con las palabras de la pregunta, no |
+| saleor-search-typos | absent | ¿el buscador tolera errores de tipeo? | trampa: "trigram" lleva a búsquedas de grupos y páginas que SÍ son difusas; la de productos no |
+| saleor-hidden-product | conceptual | ¿comprable por enlace pero fuera del listado? | "visible" 54 archivos / 304 líneas; "hidden" 18 que no son |
+| saleor-edit-placed-order | flow | ¿agregar un producto a un pedido ya hecho? | "existing.*order" 18 que no son; la regla está en un mixin de validación |
+
+- Descartados al escribirlos, porque grep caía en un paso: costo de envío por peso, despachar sin pagar
+  ("fulfill.*unpaid"), devoluciones y stock ("restock") y pedidos que necesitan aprobación ("new.?orders" →
+  `automatically_confirm_all_new_orders`). También: pedidos de invitado al crear una cuenta (varios caminos
+  los asocian, no hay una respuesta limpia) y cuándo empieza a regir una oferta programada (varias tareas y
+  cachés, no estaba seguro).
+- **Revisar**: el de pago sin terminar la compra (al borde de grep) y si alguno querés pasarlo a dev.
+
+### D13.6 `node:sqlite`
+- `node -v` → **v20.19.0**. Hace falta ≥ 24.15: no reescribí nada. Subir Node es instalar software del
+  sistema: no lo hice.
+
+### Decisiones que tomé sin preguntar
+1. Plegar tildes en la consulta BM25 (D13.1) y la lista de palabras vacías.
+2. No subir `CHUNKER_VERSION`/`EMBED_VERSION` (lo guardado no cambia) y agregar `KEYWORD_QUERY_VERSION` a la
+   huella de la eval; `eval report --compare` muestra también `agent.semantic` (modo y modelo), que antes no
+   mostraba.
+3. MCP por HTTP sin sesión, solo POST, respuestas JSON, puerto 3333, `--host` como el flag de otra interfaz,
+   validación propia de Host/Origin, límite de 4 MB por pedido (D13.2).
+4. `startHttpServer({ socketPath })` (named pipe / socket Unix) para poder probar con Avast activo (D13.3).
+5. El texto exacto de la viñeta del prompt (D13.4).
+6. Qué 8 casos entran y cuáles descarto (D13.5).
+
+---
+
+## Propuesta para la fase 13 (escalar) — sin implementar
+
+Es una decisión de diseño: esto es una propuesta para discutir, no un plan aprobado.
+
+### Primero: qué quiere decir "escalar"
+Son tres problemas distintos, con soluciones distintas. Conviene elegir uno:
+- **A. Repos más grandes** (monorepos de 100 mil a 1 millón de archivos) en una máquina.
+- **B. Muchos repos** (todos los de una organización) servidos juntos, con búsqueda entre repos.
+- **C. Muchos usuarios a la vez** (un servidor MCP por HTTP compartido por un equipo).
+
+Mi recomendación: **A y después B**, en una sola máquina. C cambia el almacenamiento (Postgres) y agrega
+autenticación: es otro proyecto.
+
+### Paso 0: medir antes de cambiar (como en las fases 6, 8 y 11)
+Un `codegraph bench` (comando de debug de la fase) sobre 3 repos fijados de tamaños crecientes (este, Saleor
+con 4,7 mil archivos y microsoft/TypeScript con 67 mil): tiempo por etapa del indexado (listar, parsear,
+resolver, rankear, escribir), memoria pico, tamaño de la base, y p50/p95 de cada tool. Lo que ya sabemos:
+- Parsear es de un solo hilo (no hay `worker_threads`) y es la etapa más larga del indexado inicial.
+- PageRank personalizado (`--focus`) tarda 3–5 s en TypeScript por consulta.
+- `code_grep` sin coincidencias lee todo: 5,9 s en TypeScript.
+- Vectores por fuerza bruta: 34–100 ms con 13 mil chunks (Saleor); crece lineal, ~1 s con 130 mil.
+- `node-sqlite3-wasm` sin WAL: una escritura bloquea a los lectores (un `index` mientras el servidor MCP
+  responde).
+
+### Cambios candidatos, de más a menos rendimiento esperado (a confirmar con el paso 0)
+1. **Parsear en paralelo** con `worker_threads` (un pool de N−1 núcleos; cada worker carga web-tree-sitter y
+   las gramáticas una vez). Sin cambiar el formato guardado. Riesgo: memoria por worker (WASM).
+2. **`node:sqlite`** al subir a Node ≥ 24.15: WAL (lectores concurrentes con una escritura), locks reales,
+   sin la copia sombra ni los `.owners`. Solo cambia `store/sqlite/driver.ts`. Requisito para A con el
+   servidor MCP abierto mientras se reindexa.
+3. **PageRank personalizado aproximado** (push local, tipo Andersen–Chung–Lang) solo para `--focus`: tiempo
+   proporcional a la vecindad del foco, no al grafo. El global sigue exacto y guardado.
+4. **Vectores**: fuerza bruta hasta ~200 mil chunks; arriba, un índice ANN. sqlite-vec no se puede (la
+   build WASM no carga extensiones); opciones: un HNSW en WASM en memoria, LanceDB, o pgvector si se va a C.
+   Detrás de `VectorStore`, como ya está.
+5. **grep en repos enormes**: un índice de trigramas (como zoekt) guardado al indexar, para filtrar archivos
+   candidatos antes de leer. Más espacio en disco; solo si el paso 0 lo justifica.
+6. **Multi-repo (B)**: un `repoId` por consulta en el `ToolContext`, un servidor MCP con varios repos y una
+   tool para elegir o listar repos; la búsqueda entre repos necesita un índice semántico común o una fusión
+   por repo.
+
+### Lo que no cambiaría
+- Las interfaces (`SymbolStore`, `VectorStore`, `EmbeddingProvider`) y la separación indexar/consultar.
+- El límite de recursión de los recorridos (sigue como limitación conocida, como pediste).
+
+### Decisiones que necesito de vos
+1. ¿A, B o C? (recomiendo A y después B).
+2. ¿Subir a Node 24 (instalarlo es tuyo) para destrabar `node:sqlite`?
+3. ¿Qué repos grandes usar de referencia (TypeScript ya está indexado; ¿otro monorepo?) y qué tiempos
+   objetivo (por ejemplo: indexar TypeScript en menos de 2 min, toda tool en menos de 1 s p95)?
