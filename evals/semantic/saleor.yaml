@@ -279,3 +279,220 @@ cases:
       "abandoned checkouts" (settings.py:746-749, payment/tasks.py:89) libera fondos de pagos autorizados. Una
       app externa podría hacerlo con los webhooks de checkout (opcional). Grep: "abandon" 2 resultados, los dos
       de pagos (trampa); "remind" 0.
+
+  # ---- Added 2026-10-27 (branch fase-13-pendientes) to reach 20 cases. ---------------------------------
+  # All `set: holdout` until the user decides otherwise; none has been run. Same method as above: the
+  # answer read in the code at the pinned commit, and in `notes` what grep finds with the question's words
+  # translated to English (git grep -i -E, without tests and migrations). Discarded while writing them,
+  # because grep lands in one step: shipping cost by weight ("weight" → shipping/models.py), fulfilling
+  # unpaid orders ("fulfill.*unpaid" → "Cannot fulfill unpaid order"), returns and stock ("restock" →
+  # fulfillment_cancel.py), new orders needing approval ("new.?orders" → automatically_confirm_all_new_orders).
+  # Also discarded: guest orders after signing up (several paths merge them: no clean answer), and when a
+  # scheduled sale starts showing (several tasks and caches: not sure enough).
+
+  - id: saleor-charge-or-authorize
+    set: holdout
+    type: conceptual
+    question: "Cuando un cliente paga, ¿se le cobra en el momento o solo se le reserva el dinero hasta más adelante?"
+    tags: [ payments, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/channel/models.py, lines: 29-33, note: "Channel.default_transaction_flow_strategy, default CHARGE" }
+        - { path: saleor/channel/__init__.py, symbol: TransactionFlowStrategy }
+        - { path: saleor/graphql/payment/mutations/transaction/transaction_initialize.py, symbol: TransactionInitialize.clean_action }
+      facts:
+        - id: default-charge
+          text: By default the payment is charged right away, because the channel's default transaction flow strategy is CHARGE.
+        - id: authorize-option
+          text: A channel can be set to AUTHORIZATION instead, so payments are only authorized (the money is held) and charged later.
+      forbidden:
+        - id: always-authorize
+          text: Saleor always only authorizes the payment and captures it when the order is shipped.
+    notes: >-
+      channel/models.py:29-33 y channel/__init__.py:39-49; transaction_initialize.py:98-115 usa el default del
+      canal si el pedido no trae `action` (una app con HANDLE_PAYMENTS puede pedir otra; los pagos con tarjeta de
+      regalo siempre autorizan); lo mismo en transaction_process.py:90. El cobro lo hace la app de pagos: Saleor
+      le pasa la acción. Grep: "charge" 96 archivos / 965 líneas; "reserve.*money|hold.*funds" da solo
+      payment/__init__.py:56 (TransactionKind.AUTH del flujo viejo, no la configuración); "charge.*(when|moment)"
+      6 archivos sin el default. Con "authoriz.*only" caería en channel/__init__.py, pero esa frase ya es la
+      respuesta.
+
+  - id: saleor-max-units-per-purchase
+    set: holdout
+    type: conceptual
+    question: "¿Hay un máximo de unidades de un mismo producto que un cliente puede poner en una compra?"
+    tags: [ checkout, limits, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/warehouse/availability.py, symbol: _check_quantity_limits }
+        - { path: saleor/site/models.py, lines: 89-94, note: "SiteSettings.limit_quantity_per_checkout, default 50 (line 23)" }
+        - { path: saleor/product/models.py, lines: 378-380, note: "ProductVariant.quantity_limit_per_customer" }
+      facts:
+        - id: default-50
+          text: Yes; by default at most 50 units of each variant per checkout (the store setting limit_quantity_per_checkout), and adding more fails with a quantity-limit error.
+        - id: per-variant
+          text: Each variant can have its own limit (quantity_limit_per_customer), which takes precedence over the store-wide one.
+      forbidden:
+        - id: lifetime-limit
+          text: The limit counts what the customer bought in previous orders (a lifetime limit per customer).
+    notes: >-
+      availability.py:222-239 (`variant.quantity_limit_per_customer or global_quantity_limit`), llamado en
+      324 y 500 con la cantidad acumulada de ESE checkout; site/models.py:23 y 89-94; product/models.py:378-380.
+      Las mutaciones de checkout (create, lines_add, lines_update…) pasan site.settings.limit_quantity_per_checkout;
+      complete_checkout.py:627 no lo vuelve a aplicar. A pesar del nombre "per_customer", no mira pedidos
+      anteriores (trampa). Grep: "max.*quantit|quantity.*(limit|max)" 22 archivos / 209 líneas, primero
+      complete_checkout.py; "limit.*per.*(customer|checkout)" 21 archivos, todas mutaciones de GraphQL que solo
+      pasan el valor.
+
+  - id: saleor-tax-country
+    set: holdout
+    type: conceptual
+    question: "Si un cliente vive en un país pero manda la compra a otro, ¿los impuestos de qué país se aplican?"
+    tags: [ taxes, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/core/utils/country.py, symbol: get_active_country }
+        - { path: saleor/tax/utils.py, symbol: get_checkout_active_country }
+        - { path: saleor/order/utils.py, symbol: get_order_country }
+      facts:
+        - id: shipping-country
+          text: The country of the shipping address (where the purchase is sent) is the one used for taxes.
+        - id: fallbacks
+          text: Without a shipping address it uses the billing address's country, and without either, the channel's default country.
+      forbidden:
+        - id: store-country
+          text: Taxes always use the store's or company's own country.
+    notes: >-
+      core/utils/country.py:10-36 (docstring: "for orders, checkouts and tax calculations"), usado por
+      tax/utils.py:173-187 (checkout) y order/utils.py:82-86 (pedido). Con una app de impuestos (Avatax…), esta
+      es la dirección que se le manda. Grep: "tax.*country|country.*tax" 29 archivos / 410 líneas (las
+      configuraciones de impuestos por país; country.py aparece tercero entre cientos de líneas);
+      "tax.*address|address.*tax" 3 archivos, ninguno el correcto.
+
+  - id: saleor-deleted-account-orders
+    set: holdout
+    type: flow
+    question: "Si un cliente da de baja su cuenta, ¿se pierden los pedidos que había hecho?"
+    tags: [ accounts, orders, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/order/models.py, lines: 132-138, note: "Order.user, on_delete=SET_NULL" }
+        - { path: saleor/order/models.py, lines: 161-161, note: "Order.user_email" }
+        - { path: saleor/graphql/account/mutations/account/account_delete.py, symbol: AccountDelete.perform_mutation }
+      facts:
+        - id: orders-kept
+          text: No; the orders are kept, only unlinked from the deleted user (the order's user is set to null), and each order keeps the customer's email.
+      forbidden:
+        - id: cascade
+          text: Deleting the account also deletes the customer's orders.
+    notes: >-
+      order/models.py:132-138 (SET_NULL) y 161 (user_email); account_delete.py:63-100 (la baja necesita el token
+      que llega por mail; antes desactiva las tarjetas de regalo asignadas y borra el usuario). Las direcciones
+      del pedido son copias (FK propias, SET_NULL). Grep: "delete.*(account|user)" 37 archivos / 157 líneas sin
+      nada sobre pedidos; "user.*delet.*order|order.*user.*delet" 0. La respuesta está en el on_delete del modelo.
+
+  - id: saleor-paid-checkout-not-completed
+    set: holdout
+    type: flow
+    question: "Si un cliente paga pero cierra la página antes de terminar la compra, ¿el pedido se crea igual?"
+    tags: [ checkout, payments, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/channel/models.py, lines: 50-58, note: "automatically_complete_fully_paid_checkouts (default False) and its delay" }
+        - { path: saleor/checkout/tasks.py, symbol: trigger_automatic_checkout_completion_task }
+        - { path: saleor/settings.py, lines: 763-767, note: "beat entry checkout-automatic-completion" }
+      facts:
+        - id: not-by-default
+          text: Not by default; paying does not create the order by itself, and automatic completion of fully paid checkouts is off unless the channel enables it (automatically_complete_fully_paid_checkouts).
+        - id: auto-completion
+          text: If the channel enables it, a periodic task completes the checkouts whose payment fully covers them, after the channel's configured delay.
+      forbidden:
+        - id: payment-creates-order
+          text: The payment confirmation itself always creates the order, even with the default settings.
+    notes: >-
+      channel/models.py:50-58; checkout/tasks.py:139-200 (authorize_status FULL, con email o usuario y dirección
+      de facturación, total > 0, no más viejos que AUTOMATIC_CHECKOUT_COMPLETION_OLDEST_MODIFIED = 30 días,
+      settings.py:1025-1028) → automatic_checkout_completion_task; settings.py:763-767 (cada 60 s). Aparte, con
+      release_funds_for_expired_checkouts (apagado por defecto) se devuelve el dinero a las 6 h
+      (payment/tasks.py). Grep con las palabras de la pregunta: "browser|closed.*(page|tab)" 2 archivos que no son;
+      "finish.*(purchase|checkout)|before.*complet" 5 archivos sin la configuración; "create.*order" 54 archivos /
+      403 líneas. Con "paid.*checkout" (hay que saber que la compra es el checkout) el primero es
+      channel/models.py: por eso es el más cercano a grep de los nuevos.
+
+  - id: saleor-search-typos
+    set: holdout
+    type: absent
+    question: "Si un cliente escribe mal el nombre de un producto en el buscador de la tienda, ¿igual lo encuentra?"
+    tags: [ search, absent, trap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/core/search.py, symbol: prefix_search }
+        - { path: saleor/core/search.py, symbol: parse_search_query }
+      facts:
+        - id: no-typo-tolerance
+          text: No; product search is PostgreSQL full-text search with prefix matching (a word matches words that start with it), so a misspelled word does not match.
+      forbidden:
+        - id: fuzzy
+          text: Product search tolerates typos (fuzzy or trigram similarity matching).
+    notes: >-
+      core/search.py:89-141 (cada palabra → `palabra:*`, AND implícito) y 144-178 (`strip_accents`: las tildes no
+      importan; websearch solo para ordenar), usado por la búsqueda de productos en graphql/product/schema.py:531
+      y 633 y filters/product_helpers.py:323. Trampa: graphql/account/filters.py:91,135 y page/filters.py:55 SÍ
+      usan `trigram_similar` (grupos de permisos y páginas, no productos). Grep: "typo|misspel|fuzzy" 1 resultado
+      (datos de ejemplo); "trigram|similarity" lleva justo a la trampa; "search" 161 archivos / 1.218 líneas.
+
+  - id: saleor-hidden-product
+    set: holdout
+    type: conceptual
+    question: "¿Puedo tener un producto que se pueda comprar con el enlace directo pero que no aparezca en el listado de productos de la tienda?"
+    tags: [ products, visibility, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/product/models.py, lines: 336-336, note: "ProductChannelListing.visible_in_listings" }
+        - { path: saleor/graphql/product/resolvers.py, symbol: resolve_products }
+        - { path: saleor/product/managers.py, symbol: ProductsQueryset.visible_to_user }
+      facts:
+        - id: visible-in-listings
+          text: Yes; each product's channel listing has a "visible in listings" flag, and when it is off customers do not get the product in the product list, while it can still be published, fetched directly and bought.
+      forbidden:
+        - id: unpublish
+          text: The only way to hide it from the list is to unpublish it, which also makes it impossible to buy.
+    notes: >-
+      product/models.py:336; graphql/product/resolvers.py:134-158 (sin permisos de productos, solo listings con
+      visible_in_listings=True); el producto suelto (por id o slug) pasa por ProductsQueryset.visible_to_user
+      (managers.py:74-…), que exige publicado y con variantes vendibles pero no visible_in_listings. La
+      descripción del campo (graphql/product/mutations/channels.py:81-86) dice que no se aplica a las
+      colecciones. Grep: "hidden|hide" 18 archivos que no son; "unlisted|direct.link" 2 que no son; "visible" 54
+      archivos / 304 líneas.
+
+  - id: saleor-edit-placed-order
+    set: holdout
+    type: flow
+    question: "Si un cliente me pide agregar un producto a un pedido que ya hizo, ¿lo puedo sumar a ese mismo pedido?"
+    tags: [ orders, vocabulary-gap ]
+    confidence: high
+    expected:
+      locations:
+        - { path: saleor/graphql/order/mutations/utils.py, symbol: EditableOrderValidationMixin.validate_order }
+        - { path: saleor/order/__init__.py, lines: 40-40, note: "ORDER_EDITABLE_STATUS = (DRAFT, UNCONFIRMED)" }
+        - { path: saleor/graphql/order/mutations/order_lines_create.py, symbol: OrderLinesCreate }
+      facts:
+        - id: only-unconfirmed
+          text: Only while the order is still a draft or unconfirmed; adding, changing or removing lines of any other order fails with "Only draft and unconfirmed orders can be edited".
+      forbidden:
+        - id: until-shipped
+          text: Any order can be edited until it is shipped (fulfilled).
+    notes: >-
+      graphql/order/mutations/utils.py:85-99, usado por OrderLinesCreate (order_lines_create.py:48, 184),
+      OrderLineUpdate y OrderLineDelete; order/__init__.py:40. Con la configuración por defecto los pedidos de la
+      tienda se confirman solos (channel.automatically_confirm_all_new_orders, complete_checkout.py:808-812), así
+      que un pedido común ya no se puede editar (opcional: no lo pide la pregunta). Grep: "add.*(product|item).*(existing|placed|already)" 0; "existing.*order|already.*(placed|created)" 18 archivos que no son;
+      "editable|can be edited" 39 archivos / 128 líneas. Con "add.*(line|product).*order" el primero es la
+      mutación, pero las reglas están en la validación que hereda.
