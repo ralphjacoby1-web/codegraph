@@ -451,6 +451,15 @@ Para los clientes conviene el lanzador directo, que no depende de pnpm ni del di
 node C:\Users\ralph\Projects\codebase_RAG\packages\mcp\bin\codegraph-mcp.mjs <repo>
 ```
 
+Por HTTP (Streamable HTTP), para clientes que se conectan a una URL:
+```bash
+pnpm -s codegraph mcp C:\ruta\al\repo --http
+pnpm -s codegraph mcp C:\ruta\al\repo --http --port 4000
+```
+Escucha en `http://127.0.0.1:3333/mcp` (solo esta máquina) hasta Ctrl+C. `--host <dirección>` lo expone
+a otra interfaz y avisa: no tiene autenticación. Configuración de clientes y la trampa de Avast en
+`packages/mcp/README.md`.
+
 Variables que lee: `CODEGRAPH_HOME`, `CODEGRAPH_SEMANTIC_MODE` (`hybrid`/`semantic`/`bm25`),
 `CODEGRAPH_EMBED_MODEL` (qué vectores preferir), `OPENAI_API_KEY` (si los vectores son de OpenAI; también
 del `.env`), `OLLAMA_HOST`.

@@ -63,7 +63,14 @@ export type CodegraphServerOptions = {
 };
 
 export type CodegraphServer = {
+  /** The server for one transport (stdio, in memory). */
   server: Server;
+  /**
+   * Another protocol server with the same handlers, context and instructions, for one more
+   * transport. An MCP `Server` talks to a single transport; over stateless Streamable HTTP each
+   * request has its own transport (see `http.ts`), and they all share the index opened here.
+   */
+  createSessionServer(): Server;
   context: ToolContext;
   /** The tools listed right now (code_search_semantic only if available). */
   listTools(): Promise<Tool[]>;
@@ -117,52 +124,59 @@ export async function createCodegraphServer(options: CodegraphServerOptions): Pr
 
   const listTools = async (): Promise<Tool[]> => [...TOOLS, ...((await semanticAvailable()) ? ALL_TOOLS.filter((t) => !TOOLS.includes(t)) : [])];
 
-  const server = new Server(
-    { name: SERVER_NAME, version: SERVER_VERSION },
-    { capabilities: { tools: {} }, instructions: serverInstructions(indexLine) },
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools = await listTools();
-    return {
-      tools: toolDefinitions(tools).map(
-        (d): McpTool => ({
-          name: d.name,
-          title: TITLES[d.name] ?? d.name,
-          description: d.description,
-          inputSchema: d.inputSchema as McpTool["inputSchema"],
-          // Every tool only reads the index and the repo's files: nothing is written, nothing runs,
-          // the same call gives the same answer, and the world is the repository (a closed one).
-          annotations: { title: TITLES[d.name] ?? d.name, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-        }),
-      ),
-    };
-  });
-
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
-    const { name, arguments: args } = request.params;
-    // A tool that is not listed is not callable either (code_search_semantic without vectors).
-    if (!(await listTools()).some((t) => t.name === name)) {
-      const known = ALL_TOOLS.some((t) => t.name === name);
+  const instructions = serverInstructions(indexLine);
+  /** tools/list and tools/call: both read the shared context, so every server answers the same. */
+  const registerHandlers = (server: Server): void => {
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const tools = await listTools();
       return {
-        content: [
-          {
-            type: "text",
-            text: known
-              ? `Error: ${name} is not available for this repository (it needs a semantic index: pnpm codegraph embed ${options.repo}). Use code_grep and code_find_symbol instead.`
-              : `Error: unknown tool "${name}". Available tools: ${(await listTools()).map((t) => t.name).join(", ")}.`,
-          },
-        ],
-        isError: true,
+        tools: toolDefinitions(tools).map(
+          (d): McpTool => ({
+            name: d.name,
+            title: TITLES[d.name] ?? d.name,
+            description: d.description,
+            inputSchema: d.inputSchema as McpTool["inputSchema"],
+            // Every tool only reads the index and the repo's files: nothing is written, nothing runs,
+            // the same call gives the same answer, and the world is the repository (a closed one).
+            annotations: { title: TITLES[d.name] ?? d.name, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          }),
+        ),
       };
-    }
-    const result = await runTool(context, name, args ?? {});
-    log(`${name} ${JSON.stringify(args ?? {}).slice(0, 120)} → ${result.isError ? "error" : "ok"}, ${result.tokens} tokens, ${Math.round(result.ms)} ms`);
-    return { content: [{ type: "text", text: result.text }], isError: result.isError };
-  });
+    });
 
+    server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+      const { name, arguments: args } = request.params;
+      // A tool that is not listed is not callable either (code_search_semantic without vectors).
+      if (!(await listTools()).some((t) => t.name === name)) {
+        const known = ALL_TOOLS.some((t) => t.name === name);
+        return {
+          content: [
+            {
+              type: "text",
+              text: known
+                ? `Error: ${name} is not available for this repository (it needs a semantic index: pnpm codegraph embed ${options.repo}). Use code_grep and code_find_symbol instead.`
+                : `Error: unknown tool "${name}". Available tools: ${(await listTools()).map((t) => t.name).join(", ")}.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+      const result = await runTool(context, name, args ?? {});
+      log(`${name} ${JSON.stringify(args ?? {}).slice(0, 120)} → ${result.isError ? "error" : "ok"}, ${result.tokens} tokens, ${Math.round(result.ms)} ms`);
+      return { content: [{ type: "text", text: result.text }], isError: result.isError };
+    });
+  };
+
+  const createSessionServer = (): Server => {
+    const server = new Server({ name: SERVER_NAME, version: SERVER_VERSION }, { capabilities: { tools: {} }, instructions });
+    registerHandlers(server);
+    return server;
+  };
+
+  const server = createSessionServer();
   return {
     server,
+    createSessionServer,
     context,
     listTools,
     async close() {
