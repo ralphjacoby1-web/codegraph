@@ -772,3 +772,51 @@ resolver, rankear, escribir), memoria pico, tamaño de la base, y p50/p95 de cad
 2. ¿Subir a Node 24 (instalarlo es tuyo) para destrabar `node:sqlite`?
 3. ¿Qué repos grandes usar de referencia (TypeScript ya está indexado; ¿otro monorepo?) y qué tiempos
    objetivo (por ejemplo: indexar TypeScript en menos de 2 min, toda tool en menos de 1 s p95)?
+
+---
+
+## Índice siempre al día en el servidor MCP (2026-12-15)
+
+El servidor reindexa solo cuando cambian los archivos. El plan lo aprobaste antes de implementar; acá queda
+el porqué de cada decisión y lo que apareció en el camino. Cómo se usa: `packages/mcp/README.md`.
+
+### D14.1 Reindexar en un proceso hijo
+En el mismo proceso, el tope de 3 s no se puede cumplir: resolver y escribir son síncronos, y con Saleor el
+servidor pasa 14–17 s sin atender nada. Alternativas: un worker (comparte el PID, y los dueños de la base se
+registran por PID) o partir el trabajo en pedazos (reescribir el indexador). Costo: ~0,5–1 s más por
+reindexado en arrancar Node.
+
+### D14.2 Reemplazar la base con lectores abiertos
+En Windows, renombrar sobre un archivo abierto falla (`EPERM`). Ya pasaba: `codegraph index` fallaba con el
+servidor MCP abierto. Ahora se aparta la base vieja y después se pone la nueva. Entre los dos renombres no hay
+base por un instante; si el proceso muere justo ahí, la próxima escritura la restaura.
+
+### D14.3 Un indexador por vez
+Dos servidores del mismo repo (dos sesiones de Claude Code) se borraban la copia de trabajo. `<base>.writing`
+hace esperar al segundo. Si el primero murió, se toma el lock; si tarda más de 10 minutos, da error con el
+archivo a borrar.
+
+### D14.4 Cuándo crear el primer índice (cambió respecto del plan)
+El plan decía "con git sí, sin git no". Al correr los tests apareció que `C:\Users\ralph` es un repo git, así
+que un cliente abierto en cualquier carpeta de ahí la habría indexado. La regla quedó: la carpeta tiene su
+propio `.git` y no es tu carpeta de usuario. Contra: abrir un subdirectorio de un monorepo pide un primer
+`codegraph index`.
+
+### D14.5 Dos fallas de la librería de SQLite
+Aparecieron al medir, no en los tests: "disk I/O error" en una lectura de cada mil y "database is locked" en el
+indexador, con lecturas sin pausa. Son de `node-sqlite3-wasm` en Windows (detalle en `CLAUDE.md`). Se resolvió
+con reintentos cortos y más espera para quien escribe. Es otra razón para pasar a `node:sqlite` (D13.6).
+
+### D14.6 La búsqueda semántica se apaga al primer cambio
+Antes seguía funcionando hasta reiniciar, con líneas posiblemente corridas. Ahora deja de ofrecerse hasta correr
+`codegraph embed`. Es coherente con dejar el índice semántico fuera de esta tarea, pero en un repo que editás
+todo el tiempo significa, en la práctica, no tenerla.
+
+### Para decidir
+1. **Embebido automático** con Ollama (gratis y local): reindexar también los vectores de lo que cambió.
+   Resolvería D14.6. Con OpenAI no lo haría sin preguntar, porque cuesta plata.
+2. **Comprobar al arrancar** el servidor y no en la primera llamada: en Saleor esa llamada espera 3 s y sale
+   con la nota aunque el índice esté al día (confirmarlo tarda ~4,5 s). No lo hice porque pediste que fuera en
+   la primera llamada.
+3. **Escritura más barata en repos grandes**: de los ~20 s de Saleor, la mayor parte es copiar y reescribir un
+   snapshot completo por un archivo cambiado. Escribir solo lo que cambió es trabajo para la fase 13.

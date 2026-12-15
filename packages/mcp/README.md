@@ -8,8 +8,9 @@ llamar.
 
 - Transportes: **stdio** (el cliente lanza el proceso) y **Streamable HTTP** (lo arrancás vos y el cliente
   se conecta a una URL, ver "Por HTTP" abajo). Un repo por instancia.
-- Nunca indexa ni embebe: antes hay que correr `pnpm codegraph index <repo>` (y, para la búsqueda
-  semántica, `pnpm codegraph embed <repo>`). Sin índice arranca igual y cada tool dice qué comando correr.
+- **Mantiene el índice al día solo** (ver "Índice siempre al día"): no hace falta correr
+  `pnpm codegraph index`. El índice semántico no: para la búsqueda semántica hay que correr
+  `pnpm codegraph embed <repo>`, y de nuevo después de cambiar archivos.
 - Todo lo que no es protocolo va a stderr (stdout es el canal del protocolo).
 
 ## Cómo se lanza
@@ -26,7 +27,53 @@ cabecera en stdout y rompe el protocolo).
 Variables opcionales: `CODEGRAPH_HOME` (dónde está el índice), `CODEGRAPH_SEMANTIC_MODE`
 (`hybrid` | `semantic` | `bm25`), `CODEGRAPH_EMBED_MODEL` (qué vectores preferir si hay varios),
 `OPENAI_API_KEY` (si los vectores son de OpenAI; se lee también del `.env` de la raíz del proyecto),
-`OLLAMA_HOST`.
+`OLLAMA_HOST`, y las tres de la sección siguiente.
+
+## Índice siempre al día
+
+Antes de cada llamada el servidor se fija si los archivos cambiaron (ediciones, archivos nuevos o
+borrados, commits, cambio de rama). Si cambiaron, reindexa en otro proceso y espera un poco:
+
+- si termina a tiempo, la respuesta ya sale con el código nuevo;
+- si no, responde con el índice anterior y una nota al final que lo dice; las llamadas siguientes usan el
+  nuevo apenas está listo;
+- si el reindexado falla, responde igual, con una nota; el motivo queda en el log (stderr). Reintenta a los
+  30 s o con el próximo cambio.
+
+| variable | default | qué hace |
+|---|---|---|
+| `CODEGRAPH_AUTO_INDEX` | `on` | `off`: nunca indexa; lee el índice que dejó `codegraph index` y hay que reiniciar el servidor para ver uno nuevo |
+| `CODEGRAPH_FRESH_INTERVAL_MS` | `2000` | tiempo mínimo entre dos comprobaciones (`0`: en cada llamada) |
+| `CODEGRAPH_FRESH_WAIT_MS` | `3000` | cuánto se espera un reindexado, contado desde que empieza |
+
+Qué cubre y qué no:
+- **Un repo sin índice** se indexa en la primera llamada solo si la carpeta tiene su propio `.git` y no es tu
+  carpeta de usuario. Cualquier otra carpeta necesita un primer `pnpm codegraph index <carpeta>`; desde ahí
+  se mantiene sola.
+- **Sin git** no hay una comprobación barata: reindexa como mucho cada 30 s.
+- **Un repo dado como URL** no se actualiza: su clon solo cambia con `codegraph index`.
+- **`code_search_semantic`** deja de ofrecerse apenas cambia un archivo, hasta correr `codegraph embed`.
+- Un cambio hecho dentro de los 2 s de la última comprobación se ve en la siguiente. Mientras tanto, las
+  tools avisan si el archivo que leen cambió desde que se indexó.
+- No se detectan las ediciones de archivos ignorados solo por la configuración de git (`.git/info/exclude`
+  o un ignore global), ni una segunda edición dentro de un submódulo.
+- El reindexado automático guarda 2 snapshots por repo (`codegraph index` guarda 5).
+
+Cuánto cuesta (medido el 2026-12-15 con `code_get_symbol`):
+
+| | este repo (226 archivos) | Saleor (4.690 archivos) |
+|---|---|---|
+| comprobar si algo cambió | ~0,15 s | ~0,15 s |
+| primera llamada de cada sesión (confirma que el índice está al día) | 1,3–2 s | 3 s y nota (la confirmación tarda ~4,5 s) |
+| llamada después de editar un archivo | 2–2,9 s, ya actualizada | 3,1 s, con nota |
+| índice nuevo en uso | en esa misma llamada | a los 18–28 s |
+| llamadas mientras reindexa | — | mediana ~0,13 s, peor 0,6 s, sin errores |
+
+Para medirlo en otro repo (trabaja sobre un clon temporal):
+
+```bash
+node node_modules/tsx/dist/cli.mjs packages/mcp/scripts/bench-freshness.ts C:\ruta\al\repo src/archivo.ts nombreDeUnaFuncion
+```
 
 ## Claude Code
 

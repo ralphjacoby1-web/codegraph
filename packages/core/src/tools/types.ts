@@ -62,6 +62,17 @@ export type ToolContext = {
    * throws `SemanticIndexNotFoundError` ("run codegraph embed") if there is none for the current files.
    */
   semantic(): Promise<SemanticIndex>;
+  /**
+   * Runs `work` with a context fixed to the index that is open now: a `refresh()` in the middle does
+   * not change it (a call never mixes two versions of the index) nor closes it (the old index is
+   * closed when the last call using it ends). `runTool` does this for every call.
+   */
+  pin<T>(work: (ctx: ToolContext) => Promise<T>): Promise<T>;
+  /**
+   * Forgets the open index, its caches and the semantic index: the next call opens what is on disk
+   * now. Only after someone re-indexed the repo; it never indexes.
+   */
+  refresh(): Promise<void>;
   close(): Promise<void>;
 };
 

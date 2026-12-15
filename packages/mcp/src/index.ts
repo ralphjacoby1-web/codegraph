@@ -3,6 +3,8 @@
  * a client launches it, and `http.ts` for serving it at a URL over Streamable HTTP).
  */
 export { createCodegraphServer, serverInstructions, SERVER_NAME, SERVER_VERSION, type CodegraphServer, type CodegraphServerOptions } from "./server.ts";
+export { canCreateIndex, createFreshnessGuard, freshnessFromEnv, type Freshness, type FreshnessGuard, type FreshnessOptions } from "./freshness.ts";
+export { reindex, reindexInChild, type ReindexResult } from "./reindex.ts";
 export { guardStdout, repoFromArgs, runStdioServer } from "./stdio.ts";
 export {
   DEFAULT_HTTP_HOST,

@@ -5,7 +5,8 @@
  * the database is copied to "<file>.tmp", the whole snapshot is written there in ONE transaction,
  * and only if everything succeeds the copy is renamed over the original (an atomic replace).
  * If the write fails — an error, a constraint violation, or the process being killed — the original
- * file was never touched, and the half-written copy is deleted on the next run.
+ * file was never touched, and the half-written copy is deleted on the next run. Connections reading
+ * the database meanwhile keep the version they opened (see `replaceDatabaseFile`).
  *
  * Why not just rely on SQLite's rollback journal: with node-sqlite3-wasm the journal of a crashed
  * process is never replayed (its VFS reports our own lock as someone else's, so SQLite does not
@@ -37,7 +38,7 @@ import {
   type SnapshotWrite,
   type SymbolStore,
 } from "../types.ts";
-import { hasLiveOwner, openDatabase, removeDatabaseFiles, type SqlDriver, type SqlRow, type SqlValue } from "./driver.ts";
+import { hasLiveOwner, openDatabase, recoverReplacedDatabase, removeDatabaseFiles, replaceDatabaseFile, type SqlDriver, type SqlRow, type SqlValue } from "./driver.ts";
 import {
   insertSql,
   REF_COLUMNS,
@@ -76,8 +77,9 @@ export function openSqliteStore(file: string, options: SqliteStoreOptions): Sqli
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // Leftover shadow copy of a write that crashed (unless another process is writing it right now).
     if (!hasLiveOwner(`${file}.tmp`)) removeDatabaseFiles(`${file}.tmp`);
+    recoverReplacedDatabase(file);
   }
-  const db = openMain(file);
+  const db = openMain(file, options.mode === "write" ? WRITER_BUSY_MS : READER_BUSY_MS);
   try {
     prepareSchema(db, options.mode);
   } catch (err) {
@@ -87,9 +89,18 @@ export function openSqliteStore(file: string, options: SqliteStoreOptions): Sqli
   return new SqliteSymbolStore(file, db, options.testHooks ?? {});
 }
 
-function openMain(file: string): SqlDriver {
+/**
+ * How long a statement waits for the database's lock before failing with "database is locked".
+ * With node-sqlite3-wasm the lock is exclusive even between reads, so the indexer competes with
+ * every query of an MCP server that has the index open. A reader waits little (someone is waiting
+ * for the answer); the indexer waits a lot: under nonstop queries on a big index, 5 s were not enough.
+ */
+const READER_BUSY_MS = 5000;
+const WRITER_BUSY_MS = 60_000;
+
+function openMain(file: string, busyMs: number): SqlDriver {
   const db = openDatabase(file);
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busyMs};`);
   return db;
 }
 
@@ -187,23 +198,23 @@ export class SqliteSymbolStore implements SymbolStore {
   private shadowWrite(write: () => void): void {
     const shadowFile = `${this.file}.tmp`;
     removeDatabaseFiles(shadowFile);
-    this.db.close(); // Windows cannot rename over a file that is still open
+    this.db.close(); // our own connection must not keep the old file open
     let shadow: SqlDriver | null = null;
     try {
       fs.copyFileSync(this.file, shadowFile);
-      shadow = openMain(shadowFile);
+      shadow = openMain(shadowFile, WRITER_BUSY_MS);
       this.db = shadow;
       write();
       shadow.close();
       shadow = null;
-      fs.renameSync(shadowFile, this.file); // the atomic step: old or new, never half
+      replaceDatabaseFile(shadowFile, this.file); // the atomic step: old or new, never half
       removeDatabaseFiles(shadowFile); // its empty lock/owner leftovers
     } catch (err) {
       if (shadow) shadow.close();
       removeDatabaseFiles(shadowFile);
       throw err;
     } finally {
-      this.db = openMain(this.file);
+      this.db = openMain(this.file, WRITER_BUSY_MS);
     }
   }
 

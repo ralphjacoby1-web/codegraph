@@ -65,19 +65,24 @@ export function cacheKeyForUrl(url: string): string {
   return segments.join("/");
 }
 
-/** Runs a git command and returns its trimmed stdout. */
-async function git(args: string[], cwd?: string): Promise<string> {
+/**
+ * Runs a git command and returns its stdout, trimmed unless `trim: false` (formats where a leading
+ * space or a trailing NUL means something, like `status --porcelain -z`).
+ */
+export async function git(args: string[], cwd?: string, options: { trim?: boolean } = {}): Promise<string> {
   const { stdout } = await exec("git", args, {
     cwd,
     // No credential prompts: a private repo fails instead of hanging forever.
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    maxBuffer: 10 * 1024 * 1024,
+    // The MCP server runs git every few seconds: no console window may flash on Windows.
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
   });
-  return stdout.trim();
+  return options.trim === false ? stdout : stdout.trim();
 }
 
 /** HEAD commit of a directory, or null if it is not a git repo. */
-async function headCommit(dir: string): Promise<string | null> {
+export async function headCommit(dir: string): Promise<string | null> {
   try {
     return await git(["rev-parse", "HEAD"], dir);
   } catch {

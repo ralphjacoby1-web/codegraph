@@ -1,7 +1,8 @@
 /**
  * End-to-end check of the MCP server (phase 12), the way a client uses it: launches
  * `node packages/mcp/bin/codegraph-mcp.mjs <repo>` as a child process, speaks MCP over its
- * stdin/stdout with the SDK's own client, lists the tools and calls each one.
+ * stdin/stdout with the SDK's own client, lists the tools and calls each one. The server indexes the
+ * repo (or updates its index) by itself; CODEGRAPH_HOME=<temporary directory> keeps that apart.
  *
  *   pnpm exec tsx packages/mcp/scripts/smoke.ts <repo> [query-for-semantic-search]
  *
@@ -49,8 +50,14 @@ const call = async (name: string, args: Record<string, unknown>, expectError = f
     return "";
   }
   const started = performance.now();
-  const r = await client.callTool({ name, arguments: args });
-  const text = (r.content as { text: string }[]).map((c) => c.text).join("\n");
+  let r = await client.callTool({ name, arguments: args });
+  const textOf = () => (r.content as { text: string }[]).map((c) => c.text).join("\n");
+  // What the note asks for: the index is being built or updated, call again in a few seconds.
+  while (textOf().includes("index is being updated in the background") && performance.now() - started < 300_000) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    r = await client.callTool({ name, arguments: args });
+  }
+  const text = textOf();
   const ok = Boolean(r.isError) === expectError;
   if (!ok) failed = true;
   console.log(`- ${ok ? "ok " : "MAL"} ${name} ${JSON.stringify(args)} → ${r.isError ? "isError" : "ok"} · ${text.length} caracteres · ${Math.round(performance.now() - started)} ms\n    ${first(text)}`);

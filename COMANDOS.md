@@ -54,6 +54,7 @@ que ya está en el entorno tiene prioridad.
 | `CODEGRAPH_HOME` | otra carpeta en vez de `~/.codegraph` |
 | `CODEGRAPH_EMBED_PROVIDER` / `CODEGRAPH_EMBED_MODEL` | proveedor y modelo por defecto de `embed` (default `ollama` / `bge-m3`) |
 | `CODEGRAPH_REPO`, `CODEGRAPH_SEMANTIC_MODE` | solo para el servidor MCP (sección 9) |
+| `CODEGRAPH_AUTO_INDEX`, `CODEGRAPH_FRESH_INTERVAL_MS`, `CODEGRAPH_FRESH_WAIT_MS` | solo para el servidor MCP: índice siempre al día (sección 9) |
 
 ### ¿Cuesta plata?
 Solo lo que llama a una API paga: `ask` (con OpenAI o Anthropic), `eval run`, `eval rejudge`,
@@ -443,8 +444,14 @@ pnpm -s codegraph mcp [repo]
 ```
 Habla por stdio, así que no se usa a mano: lo lanza un cliente. El `-s` es obligatorio (sin él, pnpm
 imprime su cabecera en la salida y rompe el protocolo). Un repo por servidor: el argumento, o
-`CODEGRAPH_REPO`, o `CLAUDE_PROJECT_DIR` (Claude Code la define con el proyecto abierto). El repo tiene que
-estar indexado; `code_search_semantic` aparece solo si además está embebido.
+`CODEGRAPH_REPO`, o `CLAUDE_PROJECT_DIR` (Claude Code la define con el proyecto abierto).
+`code_search_semantic` aparece solo si el repo está embebido con los archivos actuales.
+
+No hace falta correr `codegraph index`: antes de cada llamada, el servidor se fija si los archivos
+cambiaron y reindexa en otro proceso. Si tarda más de 3 s, responde con el índice anterior y una nota. Un
+repo sin índice se indexa solo en la primera llamada si la carpeta tiene su propio `.git`; si no, hace
+falta un primer `pnpm codegraph index <repo>`. Para apagarlo: `CODEGRAPH_AUTO_INDEX=off`. Los detalles y
+cuánto cuesta, en `packages/mcp/README.md`.
 
 Para los clientes conviene el lanzador directo, que no depende de pnpm ni del directorio de trabajo:
 ```bash
@@ -529,5 +536,6 @@ Para un archivo de tests suelto: `npx vitest run packages/core/test/semantic`.
   usá `codegraph search` (misma búsqueda) o el servidor MCP.
 - `ask` no tiene opción para sumar `code_search_semantic` (usa las 6 tools base). La única forma de que el
   agente la use es la eval (`--tools …,search_semantic`).
-- Mientras `embed` o `index` escriben, otro comando que lee la misma base puede fallar ("disk I/O error"):
-  esperá a que termine.
+- Mientras `embed` escribe, otro comando que lee el índice semántico puede fallar ("database is locked"):
+  esperá a que termine. Con `index` se puede seguir leyendo. Dos `index` del mismo repo a la vez no se
+  pisan: el segundo espera sin imprimir nada (por ejemplo, si el servidor MCP está reindexando).

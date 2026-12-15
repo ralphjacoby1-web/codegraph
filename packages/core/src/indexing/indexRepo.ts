@@ -17,6 +17,9 @@
  *  6b. compute the global ranking (phase 6): weighted graphs + PageRank, from the resolved references;
  *  7. write the new snapshot in one transaction (all or nothing).
  *
+ * The whole run holds the database's write lock: a second indexer of the same repo waits for the
+ * first one (see `store/sqlite/writeLock.ts`). Readers are never blocked.
+ *
  * Special cases when no file changed:
  * - the references were resolved with another RESOLVER_VERSION (the resolution rules changed): the
  *   normal path runs, but every extraction comes from the cache (nothing is parsed) — steps 6-7
@@ -34,9 +37,10 @@ import { RANK_VERSION } from "../rank/weights.ts";
 import { RESOLVER_VERSION, resolveReferences } from "../refs/resolve.ts";
 import type { FileReferences } from "../refs/types.ts";
 import { readWorkspace } from "../refs/workspace.ts";
-import { hasUncommittedChanges, resolveRepo } from "../repo/resolveRepo.ts";
+import { hasUncommittedChanges, resolveRepo, type ResolvedRepo } from "../repo/resolveRepo.ts";
 import { isCorruptionError, removeDatabaseFiles } from "../store/sqlite/driver.ts";
 import { openSqliteStore } from "../store/sqlite/store.ts";
+import { withWriteLock } from "../store/sqlite/writeLock.ts";
 import type { EncodedExtraction, IndexedFile, IndexRunStats, RepoRecord } from "../store/types.ts";
 import { extractSymbols } from "../symbols/extract.ts";
 import type { FileSymbols, SymbolFailure } from "../symbols/types.ts";
@@ -82,21 +86,33 @@ export type IndexResult = {
    * this run resolved them again (even if no file changed).
    */
   resolverChanged: { from: string; to: string } | null;
+  /**
+   * When the snapshot was already up to date (`run.upToDate`), the time it was written: with the
+   * commit, it tells a reader whether the snapshot it has open is this one. Otherwise null.
+   */
+  upToDateSince: string | null;
 };
 
 /** Indexes (or re-indexes, incrementally) a repo given as a local path or a git URL. */
 export async function indexRepo(input: string, options: IndexOptions = {}): Promise<IndexResult> {
+  const resolve = () => resolveRepo(input, options.cacheDir ? { cacheDir: options.cacheDir } : {});
+  const resolved = await resolve();
+  const dbPath = options.dbPath ?? defaultDbPath(repoRecordFor(resolved));
+  // After waiting for another indexer, HEAD may have moved: look again.
+  return withWriteLock(dbPath, async (waited) => indexResolved(waited ? await resolve() : resolved, dbPath, options));
+}
+
+/** `indexRepo` once the repo is resolved and the write lock is held. */
+async function indexResolved(resolved: ResolvedRepo, dbPath: string, options: IndexOptions): Promise<IndexResult> {
   const started = performance.now();
   const startedAt = new Date().toISOString();
   const version = options.extractorVersion ?? EXTRACTOR_VERSION;
   const rebuild = options.rebuild ?? false;
 
   // 1. identity
-  const resolved = await resolveRepo(input, options.cacheDir ? { cacheDir: options.cacheDir } : {});
   const repo = repoRecordFor(resolved);
   const commit = resolved.commit ?? "";
   const dirty = resolved.commit ? await hasUncommittedChanges(resolved.path) : false;
-  const dbPath = options.dbPath ?? defaultDbPath(repo);
 
   // 2. scan
   let t = performance.now();
@@ -128,13 +144,13 @@ export async function indexRepo(input: string, options: IndexOptions = {}): Prom
       const filesUpToDate =
         base !== null && base.commit === commit && base.extractorVersion === version && !rebuild && resolverChanged === null &&
         counts.filesNew === 0 && counts.filesChanged === 0 && counts.filesDeleted === 0;
-      const done = { failures: [], recoveredFromCorruption: false, resolverChanged };
+      const done = { failures: [], recoveredFromCorruption: false, resolverChanged, upToDateSince: null };
       if (filesUpToDate && base.rankVersion === RANK_VERSION) {
         const info = (await store.openSnapshot(repo.repoId, commit)).info;
         const run = makeRun({ startedAt, version, rebuild, upToDate: true, counts, scanMs, started,
           filesFailed: 0, filesParsed: 0, symbolCount: info.symbolCount, referenceCount: info.referenceCount });
         await store.recordRun(repo.repoId, commit, run);
-        return { repo, commit, dirty, dbPath, run, ...done, rankOnly: false };
+        return { repo, commit, dirty, dbPath, run, ...done, rankOnly: false, upToDateSince: info.indexedAt };
       }
       if (filesUpToDate) {
         // 4b. only the ranking is stale: recompute it from what the index already has.

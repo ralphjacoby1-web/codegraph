@@ -32,6 +32,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { SEARCH_MODES, type SearchMode } from "@codegraph/core";
 import { embedderFactory } from "@codegraph/embeddings";
+import { freshnessFromEnv } from "./freshness.ts";
 import { createCodegraphServer, type CodegraphServer, type CodegraphServerOptions } from "./server.ts";
 
 export const DEFAULT_HTTP_HOST = "127.0.0.1";
@@ -198,7 +199,8 @@ export async function startHttpServer(codegraph: CodegraphServer, options: HttpS
 
 /**
  * The server options the environment sets, as for stdio (CODEGRAPH_SEMANTIC_MODE,
- * CODEGRAPH_EMBED_MODEL; the provider keys are read by `embedderFactory`).
+ * CODEGRAPH_EMBED_MODEL; the provider keys are read by `embedderFactory`; CODEGRAPH_AUTO_INDEX and
+ * CODEGRAPH_FRESH_* by `freshnessFromEnv`).
  */
 export function serverOptionsFromEnv(repo: string, env: NodeJS.ProcessEnv = process.env): CodegraphServerOptions {
   const mode = (env.CODEGRAPH_SEMANTIC_MODE?.trim() || "hybrid") as SearchMode;
@@ -207,6 +209,7 @@ export function serverOptionsFromEnv(repo: string, env: NodeJS.ProcessEnv = proc
     repo,
     embedderFor: embedderFactory(env),
     semanticMode: mode,
+    autoIndex: freshnessFromEnv(env),
     ...(env.CODEGRAPH_EMBED_MODEL ? { preferModel: env.CODEGRAPH_EMBED_MODEL } : {}),
   };
 }

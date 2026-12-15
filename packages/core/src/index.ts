@@ -73,6 +73,7 @@ export { EXTRACTOR_VERSION } from "./indexing/extraction.ts";
 export { defaultDbPath, repoRecordFor } from "./indexing/repoId.ts";
 export { codegraphHome } from "./home.ts";
 export { hasUncommittedChanges } from "./repo/resolveRepo.ts";
+export { workingTreeFingerprint } from "./repo/fingerprint.ts";
 export { IndexNotFoundError } from "./store/types.ts";
 export type {
   GraphEdge,

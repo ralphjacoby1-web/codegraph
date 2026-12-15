@@ -14,11 +14,13 @@
  * - CODEGRAPH_HOME: where the index lives (default ~/.codegraph), as for the CLI.
  * - code_search_semantic: CODEGRAPH_SEMANTIC_MODE (hybrid | semantic | bm25), CODEGRAPH_EMBED_MODEL
  *   (preferred model id), OPENAI_API_KEY / OLLAMA_HOST for the provider of the stored vectors.
+ * - CODEGRAPH_AUTO_INDEX (on | off), CODEGRAPH_FRESH_INTERVAL_MS, CODEGRAPH_FRESH_WAIT_MS: keeping the
+ *   index up to date with the files (see `freshness.ts`).
  */
 import path from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { isRemoteUrl, SEARCH_MODES, type SearchMode } from "@codegraph/core";
-import { embedderFactory } from "@codegraph/embeddings";
+import { isRemoteUrl } from "@codegraph/core";
+import { serverOptionsFromEnv } from "./http.ts";
 import { createCodegraphServer } from "./server.ts";
 
 /** Sends console.log/info/debug to stderr so nothing but the protocol reaches stdout. */
@@ -38,14 +40,7 @@ export function repoFromArgs(argv: readonly string[], env: NodeJS.ProcessEnv = p
 
 export async function runStdioServer(repo: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   guardStdout();
-  const mode = (env.CODEGRAPH_SEMANTIC_MODE?.trim() || "hybrid") as SearchMode;
-  if (!SEARCH_MODES.includes(mode)) throw new Error(`CODEGRAPH_SEMANTIC_MODE="${mode}": tiene que ser ${SEARCH_MODES.join(", ")}`);
-  const codegraph = await createCodegraphServer({
-    repo,
-    embedderFor: embedderFactory(env),
-    semanticMode: mode,
-    ...(env.CODEGRAPH_EMBED_MODEL ? { preferModel: env.CODEGRAPH_EMBED_MODEL } : {}),
-  });
+  const codegraph = await createCodegraphServer(serverOptionsFromEnv(repo, env));
   const transport = new StdioServerTransport();
   const shutdown = async () => {
     await codegraph.close().catch(() => undefined);

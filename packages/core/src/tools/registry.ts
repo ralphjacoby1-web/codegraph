@@ -77,7 +77,7 @@ export async function runTool(ctx: ToolContext, name: string, rawArgs: unknown):
   if (!parsed.success) return finish(argumentsError(tool, parsed.error), true, false);
 
   try {
-    const output = await tool.handler(ctx, parsed.data);
+    const output = await ctx.pin((pinned) => tool.handler(pinned, parsed.data));
     const limit = tool.responseLimit?.(parsed.data, ctx) ?? ctx.limits.maxResponseTokens;
     const capped = capText(output.text, ctx.countTokens, limit);
     return finish(capped, false, output.truncated || capped !== output.text);
