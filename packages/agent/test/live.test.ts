@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { askRepo, DEFAULT_MODELS, DEFAULT_OLLAMA_HOST } from "../src/index.ts";
 
 const live = process.env.CODEGRAPH_LIVE === "1";
-const openaiModel = process.env.CODEGRAPH_LIVE_OPENAI_MODEL ?? "gpt-5-nano";
+const openaiModel = process.env.CODEGRAPH_LIVE_OPENAI_MODEL ?? "gpt-6-luna";
 const hasKey = Boolean(process.env.ANTHROPIC_API_KEY);
 const ollamaReady = live && (await ollamaHasModel(DEFAULT_MODELS.ollama));
 

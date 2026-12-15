@@ -9,7 +9,7 @@
  * type in PowerShell, where quotes inside arguments get mangled (`query=resolve match=prefix`).
  * Values are read as JSON when they parse (numbers, booleans, arrays), else as plain strings.
  */
-import { createToolContext, jsonSchemaOf, runTool, TOOLS, toolDefinitions } from "@codegraph/core";
+import { ALL_TOOLS, createToolContext, jsonSchemaOf, runTool, TOOLS, toolDefinitions, type Tool } from "@codegraph/core";
 import type { Command } from "commander";
 import { getEncoding } from "js-tiktoken";
 
@@ -18,9 +18,14 @@ export function registerToolsCommands(program: Command): void {
     .command("tools")
     .description("Lista las tools para el LLM: nombre, descripción, schema de entrada y ejemplos")
     .option("--json", "las definiciones tal como se le pasan al modelo (name, description, inputSchema)")
-    .action((opts: { json?: boolean }) => {
+    .option("--short", "Una linea por tool: para qué sirve y sus argumentos (* = obligatorio")
+    .action((opts: { json?: boolean; short?: boolean}) => {
       if (opts.json) {
         console.log(JSON.stringify(toolDefinitions(), null, 2));
+        return;
+      }
+      if (opts.short) {
+        console.log(ALL_TOOLS.map(formatShort).join("\n\n"));
         return;
       }
       const blocks = TOOLS.map((tool) =>
@@ -89,4 +94,21 @@ function indent(text: string): string {
     .split("\n")
     .map((l) => `  ${l}`)
     .join("\n");
+}
+
+function formatShort(tool: Tool): string {
+  const schema = jsonSchemaOf(tool) as {
+    properties?: Record<string, { enum?: unknown[]; default?: unknown }>;
+    required?: string[];
+  };
+
+  const required = new Set(schema.required ?? []);
+  const args = Object.entries(schema.properties ?? {}).map(([name, prop]) => {
+    let arg = required.has(name) ? `${name}*` : name;
+    if (prop.enum) arg += ` (${prop.enum.join("|")})`;
+    else if (prop.default !== undefined) arg += ` (default ${JSON.stringify(prop.default)})`;
+    return arg;
+  });
+  const summary = tool.description.trim().split(/(?<=\.)\s/)[0];
+  return `${tool.name}\n  ${summary}\n  args: ${args.join(", ") || "—"}`;
 }
